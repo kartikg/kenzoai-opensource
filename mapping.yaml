@@ -1,0 +1,1 @@
+mapping: {VTI: us_equity, VOO: us_equity, QQQ: us_equity, VXUS: intl_equity, SCHB: us_equity, BND: bonds, TLT: bonds, SGOV: cash, SGOL: alts}

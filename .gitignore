@@ -1,0 +1,10 @@
+venv/
+__pycache__/
+*.pyc
+logs/
+uploads/
+data/chroma_db/
+data/cars_digests/
+.env
+.DS_Store
+.streamlit/

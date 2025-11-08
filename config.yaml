@@ -1,0 +1,8 @@
+targets: {us_equity:45, intl_equity:20, bonds:25, cash:3, alts:7}
+limits: {max_single_name_pct:20, max_daily_trades:4, min_trade_usd:500}
+tax:
+  tlh_enabled: true
+  min_unrealized_loss_pct: 5
+  wash_sale_days: 30
+  preferred_pairs: {VTI: SCHB, QQQ: VOO}
+events: {alert_earnings:true, alert_ex_dividend_days:3}
