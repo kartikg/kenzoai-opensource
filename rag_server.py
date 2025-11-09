@@ -2,21 +2,23 @@ import os, time, uuid
 from typing import List
 from fastapi import FastAPI, UploadFile, File, Query
 from pypdf import PdfReader
-import chromadb
+from numpy_compat import ensure_numpy_aliases
+
+ensure_numpy_aliases()
+
 from sentence_transformers import SentenceTransformer
+from chroma_helper import persistent_client
+from kenzo_config import get_rag_data_dir, get_chroma_dir
 
 app = FastAPI(title="KenzoAI RAG", version="0.2")
 
-BASE_DIR = os.path.join(os.path.expanduser("~"), "Documents", "KenzoAI")
-DATA_DIR = os.path.join(BASE_DIR, "rag_data")
-DB_DIR   = os.path.join(BASE_DIR, "chroma")
-os.makedirs(DATA_DIR, exist_ok=True)
-os.makedirs(DB_DIR, exist_ok=True)
+DATA_DIR = get_rag_data_dir()
+DB_DIR   = get_chroma_dir()
 
 EMB_MODEL_NAME = "all-MiniLM-L6-v2"
 _model = SentenceTransformer(EMB_MODEL_NAME)
 
-client = chromadb.PersistentClient(path=DB_DIR)
+client = persistent_client(path=DB_DIR)
 collection = client.get_or_create_collection("kenzo_docs")
 
 def _read_pdf_text(path: str) -> str:

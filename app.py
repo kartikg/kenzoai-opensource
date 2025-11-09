@@ -1,12 +1,20 @@
-import os, json, time, math, requests
+import json, time, math, requests
 from typing import Optional, Dict, Generator, List, Any
-from fastapi import FastAPI, Query, Body
+from fastapi import FastAPI, Query, Body, UploadFile, File, HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
+from kenzo_config import get_default_model, get_ollama_url
 from memory_store import (
     ensure_db, list_conversations, create_conversation, delete_conversation,
     get_messages, add_message, load_memory, upsert_memory_note
+)
+from investment_statements import (
+    save_statement,
+    list_statements as list_investment_statements,
+    delete_statement as delete_investment_statement,
+    investment_context,
+    portfolio_snapshot,
 )
 
 # ---------- Boot ----------
@@ -14,8 +22,8 @@ ensure_db()
 app = FastAPI(title="KenzoAI API", version="1.4")
 
 # ---------- LLM (Ollama local) ----------
-OLLAMA_URL = "http://127.0.0.1:11434/api/generate"
-DEFAULT_MODEL = os.getenv("OLLAMA_MODEL", "llama3.1:8b")
+OLLAMA_URL = f"{get_ollama_url().rstrip('/')}/api/generate"
+DEFAULT_MODEL = get_default_model()
 AGENTS = ["Home","Investment","Travel","Docs","LinkedIn","Cars"]
 
 class ChatIn(BaseModel):
@@ -39,14 +47,23 @@ def sys_prompt(agent: str) -> str:
     return table.get(agent, table["Home"])
 
 def history_plain(chat_id: int) -> str:
-    msgs = get_messages(chat_id)
-    return "\n".join([f"{m['role'].capitalize()}: {m['content']}" for m in msgs][-20:])
+    msgs = get_messages(chat_id, limit=20)
+    return "\n".join([f"{m['role'].capitalize()}: {m['content']}" for m in msgs])
 
 def global_memory() -> str:
-    notes = load_memory()
+    notes = load_memory(limit=10)
     if not notes: return ""
-    last = [n["value"] for n in notes[:10]]
+    last = [n["value"] for n in notes]
     return "Global memory notes:\n- " + "\n- ".join(last)
+
+
+def statement_block(agent: str, user_prompt: str) -> str:
+    if agent != "Investment":
+        return ""
+    ctx = investment_context(user_prompt, k=4)
+    if not ctx:
+        return ""
+    return f"[STATEMENT CONTEXT]\n{ctx}\n"
 
 def call_llm_stream(prompt: str, model: Optional[str] = None) -> Generator[str, None, None]:
     """Stream tokens from Ollama with sane timeouts."""
@@ -126,7 +143,16 @@ def chat(in_: ChatIn):
     agent = in_.agent if in_.agent in AGENTS else "Home"
     chat_id = in_.chat_id or create_conversation(agent)
     add_message(chat_id, "user", in_.prompt)
-    prompt = f"{sys_prompt(agent)}\n{global_memory()}\n[CHAT HISTORY]\n{history_plain(chat_id)}\nUser: {in_.prompt}\nAssistant:"
+    mem = global_memory()
+    mem_block = f"{mem}\n" if mem else ""
+    stmt_block = statement_block(agent, in_.prompt)
+    prompt = (
+        f"{sys_prompt(agent)}\n"
+        f"{mem_block}"
+        f"{stmt_block}"
+        f"[CHAT HISTORY]\n{history_plain(chat_id)}\n"
+        f"User: {in_.prompt}\nAssistant:"
+    )
     chunks: List[str] = []
     for tok in call_llm_stream(prompt, model=in_.model):
         chunks.append(tok)
@@ -139,7 +165,16 @@ def chat_stream(in_: ChatIn):
     agent = in_.agent if in_.agent in AGENTS else "Home"
     chat_id = in_.chat_id or create_conversation(agent)
     add_message(chat_id, "user", in_.prompt)
-    prompt = f"{sys_prompt(agent)}\n{global_memory()}\n[CHAT HISTORY]\n{history_plain(chat_id)}\nUser: {in_.prompt}\nAssistant:"
+    mem = global_memory()
+    mem_block = f"{mem}\n" if mem else ""
+    stmt_block = statement_block(agent, in_.prompt)
+    prompt = (
+        f"{sys_prompt(agent)}\n"
+        f"{mem_block}"
+        f"{stmt_block}"
+        f"[CHAT HISTORY]\n{history_plain(chat_id)}\n"
+        f"User: {in_.prompt}\nAssistant:"
+    )
 
     def gen():
         acc = []
@@ -153,17 +188,31 @@ def chat_stream(in_: ChatIn):
 
     return StreamingResponse(gen(), media_type="text/plain")
 
-# ---------- Investment (placeholder; will switch to CSV later) ----------
+# ---------- Investment portfolio ----------
 @app.get("/portfolio/summary")
 def portfolio_summary():
+    snap = portfolio_snapshot()
+    if snap:
+        positions = [
+            {
+                "symbol": p["symbol"],
+                "quantity": p.get("quantity"),
+                "avg_cost": p.get("avg_cost"),
+                "market_value": p.get("market_value"),
+                "currency": p.get("currency", "USD"),
+            }
+            for p in snap["positions"]
+        ]
+        return {"positions": positions, "summary": snap["summary"]}
+    # fallback placeholder
     positions = [
-        {"symbol":"AAPL","qty":50,"avg_cost":120.0,"value": 50*190.0},
-        {"symbol":"VTI","qty":80,"avg_cost":200.0,"value": 80*260.0},
-        {"symbol":"TSLA","qty":20,"avg_cost":180.0,"value": 20*230.0},
+        {"symbol":"AAPL","quantity":50,"avg_cost":120.0,"market_value": 50*190.0},
+        {"symbol":"VTI","quantity":80,"avg_cost":200.0,"market_value": 80*260.0},
+        {"symbol":"TSLA","quantity":20,"avg_cost":180.0,"market_value": 20*230.0},
     ]
-    total = sum(p["value"] for p in positions)
-    alloc = {p["symbol"]: round(p["value"]/total*100,2) for p in positions}
-    signals = ["No rebalance needed", "Earnings: AAPL Thu AMC"]
+    total = sum(p["market_value"] for p in positions)
+    alloc = {p["symbol"]: round(p["market_value"]/total*100,2) for p in positions}
+    signals = ["Upload a statement to see live data"]
     return {"positions": positions, "summary": {"portfolio_value": total, "allocations_pct": alloc, "signals": signals}}
 
 # ---------- Travel ----------
@@ -173,6 +222,31 @@ def travel_flights(origin: str, dest: str, depart: str, return_date: Optional[st
         {"carrier":"UA","fare":"$298","stops":0,"depart":f"{origin} {depart} 08:10","arrive":f"{dest} 16:35"},
         {"carrier":"AS","fare":"$312","stops":1,"depart":f"{origin} {depart} 09:25","arrive":f"{dest} 18:45"},
     ]}
+
+# ---------- Investment Statements ----------
+@app.post("/investment/statements/upload")
+async def upload_statement(file: UploadFile = File(...)):
+    try:
+        data = await file.read()
+        record = save_statement(file.filename, data)
+        return {"ok": True, "statement": record}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/investment/statements")
+def get_statements():
+    return {"statements": list_investment_statements()}
+
+
+@app.delete("/investment/statements/{statement_id}")
+def delete_statement_api(statement_id: int):
+    ok = delete_investment_statement(statement_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Statement not found")
+    return {"ok": True}
 
 # ---------- LinkedIn (robust; accepts mixed types) ----------
 @app.post("/linkedin/generate")

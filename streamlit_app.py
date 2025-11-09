@@ -1,9 +1,21 @@
-import os, time, math, requests, pandas as pd, streamlit as st
+import os, time, math, subprocess
+from pathlib import Path
+import requests
+import pandas as pd
+import streamlit as st
+from typing import Optional
+
+from kenzo_config import (
+    get_logo_dir,
+    get_api_base_url,
+    get_rag_base_url,
+)
 
 st.set_page_config(page_title="Kenzo AI", page_icon="🤖", layout="wide")
-API_BASE = "http://127.0.0.1:8000"
-RAG_BASE = "http://127.0.0.1:8010"
+API_BASE = get_api_base_url().rstrip("/")
+RAG_BASE = get_rag_base_url().rstrip("/")
 AGENTS = ["Home","Investment","Travel","Docs","LinkedIn","Cars"]
+ROOT_DIR = Path(__file__).resolve().parent
 
 def _init_state():
     ss = st.session_state
@@ -13,6 +25,7 @@ def _init_state():
     ss.setdefault("metrics", {a: {"sent_tokens":0,"recv_tokens":0,"messages":0} for a in AGENTS})
     ss.setdefault("li_posts", [])
     ss.setdefault("fire_prompt", None)
+    ss.setdefault("test_results", {})
 _init_state()
 
 def approx_tokens(text: str) -> int:
@@ -46,26 +59,69 @@ def apply_theme_css(theme: str):
     """, unsafe_allow_html=True)
 apply_theme_css(st.session_state["theme"])
 
-LOGO_DIR = os.path.join(os.path.expanduser("~"), "Documents", "KenzoAI", "logo")
+LOGO_DIR = get_logo_dir()
 LIGHT_LOGO = os.path.join(LOGO_DIR, "lightlogo.png")
 DARK_LOGO  = os.path.join(LOGO_DIR, "darklogo.png")
 def show_logo(width=120):
     path = DARK_LOGO if st.session_state["theme"] == "dark" else LIGHT_LOGO
     if os.path.exists(path): st.image(path, width=width)
 
+
+def _run_test_command(key: str, cmd: list[str], timeout: int = 300, env: Optional[dict] = None):
+    st.session_state.setdefault("test_results", {})
+    merged_env = os.environ.copy()
+    if env:
+        merged_env.update(env)
+    try:
+        res = subprocess.run(
+            cmd,
+            cwd=str(ROOT_DIR),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=merged_env,
+        )
+        ok = res.returncode == 0
+        output = f"{res.stdout}{res.stderr}".strip()
+    except Exception as e:
+        ok = False
+        output = str(e)
+    st.session_state["test_results"][key] = {
+        "ok": ok,
+        "output": output,
+        "ts": time.time(),
+    }
+
+
+def _render_test_status(key: str, label: str):
+    data = st.session_state.get("test_results", {}).get(key)
+    if not data:
+        st.caption(f"{label}: not run yet")
+        return
+    icon = "✅" if data.get("ok") else "❌"
+    ts = data.get("ts")
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)) if ts else ""
+    st.caption(f"{label}: {icon} {stamp}")
+    output = data.get("output") or "(no output)"
+    if len(output) > 1500:
+        output = output[-1500:]
+        output = "...\n" + output
+    with st.expander(f"View log — {label}", expanded=not data.get("ok")):
+        st.code(output, language="bash")
+
 # ---------- Sidebar ----------
 with st.sidebar:
     show_logo(120)
     st.markdown("### KenzoAI")
-    st.caption("your personal multi-agent copilot")
-    mode = st.radio("Appearance", ["Dark","Light"],
-                    index=(0 if st.session_state["theme"]=="dark" else 1), horizontal=True)
-    if mode.lower() != st.session_state["theme"]:
-        st.session_state["theme"] = mode.lower()
-        st.rerun()
+    st.caption("Dark theme active")
+    st.session_state["theme"] = "dark"
     st.session_state["stream_mode_global"] = st.toggle("Stream responses", value=st.session_state["stream_mode_global"])
     st.markdown("---")
-    menu = st.radio("Workspace", ["Home","Investment","Travel","Docs","LinkedIn","Cars","Monitor"], index=0)
+    menu = st.radio(
+        "Workspace",
+        ["Home","Investment","Statement Upload","Travel","Docs","LinkedIn","Cars","Monitor"],
+        index=0
+    )
     if st.button("➕ New chat"):
         try:
             r = requests.post(f"{API_BASE}/history/conversations", params={"agent": menu}, timeout=10)
@@ -209,6 +265,70 @@ elif menu == "Investment":
     st.markdown('</div>', unsafe_allow_html=True)
     chat_section("Investment", "Investment Agent", "Ask about allocations, risks, rebalancing…")
 
+elif menu == "Statement Upload":
+    st.markdown('<div class="card">', unsafe_allow_html=True)
+    st.markdown("<div class='h1'>Statement Uploads</div>", unsafe_allow_html=True)
+    st.caption("Upload CSV or PDF statements for the Investment agent to learn from.")
+    files = st.file_uploader("Upload statements", type=["csv","pdf"], accept_multiple_files=True)
+    if st.button("Upload Files", disabled=not files):
+        for f in files:
+            mime = f.type or ("application/pdf" if f.name.lower().endswith(".pdf") else "text/csv")
+            with st.status(f"Uploading {f.name}…", expanded=True) as status:
+                try:
+                    resp = requests.post(
+                        f"{API_BASE}/investment/statements/upload",
+                        files={"file": (f.name, f.getvalue(), mime)},
+                        timeout=240,
+                    )
+                    if resp.ok:
+                        status.update(label=f"{f.name} uploaded", state="complete")
+                    else:
+                        status.update(label=f"Failed {f.name}: {resp.text}", state="error")
+                except Exception as e:
+                    status.update(label=f"{f.name} → {e}", state="error")
+        st.rerun()
+
+    def _load_statements():
+        try:
+            resp = requests.get(f"{API_BASE}/investment/statements", timeout=20)
+            if resp.ok:
+                return resp.json().get("statements", [])
+            st.error(f"Failed to fetch statements: {resp.text}")
+        except Exception as e:
+            st.error(f"Unable to fetch statements: {e}")
+        return []
+
+    statements = _load_statements()
+    st.markdown("---")
+    st.subheader("Uploaded Statements")
+    if statements:
+        table_rows = []
+        for row in statements:
+            ts = int(row.get("uploaded_at", 0) or 0)
+            human = time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else "—"
+            table_rows.append({"ID": row.get("id"), "Filename": row.get("filename"), "Uploaded": human})
+        st.dataframe(pd.DataFrame(table_rows), use_container_width=True, hide_index=True)
+        st.markdown("### Manage Files")
+        for row in statements:
+            cols = st.columns([5,3,2])
+            ts = int(row.get("uploaded_at", 0) or 0)
+            human = time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else "—"
+            cols[0].markdown(f"**{row.get('filename')}**")
+            cols[1].write(human)
+            if cols[2].button("Delete", key=f"del_stmt_{row['id']}"):
+                try:
+                    resp = requests.delete(f"{API_BASE}/investment/statements/{row['id']}", timeout=30)
+                    if resp.ok:
+                        st.success(f"Deleted {row.get('filename')}")
+                    else:
+                        st.error(resp.text)
+                except Exception as e:
+                    st.error(e)
+                st.rerun()
+    else:
+        st.info("No statements uploaded yet.")
+    st.markdown('</div>', unsafe_allow_html=True)
+
 elif menu == "Travel":
     st.markdown('<div class="card">', unsafe_allow_html=True)
     st.markdown("<div class='h1'>Travel Tools</div>", unsafe_allow_html=True)
@@ -219,9 +339,18 @@ elif menu == "Travel":
     ret    = c4.text_input("Return YYYY-MM-DD (optional)","")
     pax    = st.number_input("Passengers",1,10,1,1)
     if st.button("Search Flights"):
-        r = requests.get(f"{API_BASE}/travel/flights",
-                         params={"origin":origin,"dest":dest,"depart":depart,"return_date":ret or None,"pax":pax})
-        st.json(r.json() if r.ok else {"error": r.text})
+        try:
+            r = requests.get(
+                f"{API_BASE}/travel/flights",
+                params={"origin":origin,"dest":dest,"depart":depart,"return_date":ret or None,"pax":pax},
+                timeout=20
+            )
+            if r.ok:
+                st.json(r.json())
+            else:
+                st.error(f"API error: {r.status_code} — {r.text}")
+        except Exception as e:
+            st.error(f"Travel search failed: {e}")
     st.markdown('</div>', unsafe_allow_html=True)
     chat_section("Travel", "Travel Agent", "Routes, dates, hotels, itineraries…")
 
@@ -234,7 +363,12 @@ elif menu == "Docs":
         if st.button("Upload to RAG", disabled=not files):
             for f in files:
                 try:
-                    r = requests.post(f"{RAG_BASE}/rag/upload", files={"file": (f.name, f.getvalue(), f"type")}, timeout=180)
+                    mime = f.type or ("application/pdf" if f.name.lower().endswith(".pdf") else "text/plain")
+                    r = requests.post(
+                        f"{RAG_BASE}/rag/upload",
+                        files={"file": (f.name, f.getvalue(), mime)},
+                        timeout=180
+                    )
                     st.success(f"Uploaded: {f.name}") if r.ok else st.error(f"Failed {f.name}: {r.text}")
                 except Exception as e:
                     st.error(f"{f.name} → {e}")
@@ -329,6 +463,36 @@ elif menu == "Monitor":
     a.metric("Core API", "OK" if core_ok else "DOWN")
     b.metric("RAG", "OK" if rag_ok else "DOWN")
     c.metric("Ollama", "OK" if ollama_ok else "None")
+
+    st.markdown("---")
+    st.subheader("Smoke & E2E Tests")
+    doc_col, e2e_col = st.columns(2)
+
+    with doc_col:
+        st.markdown("**Docs Upload Smoke Test**")
+        if st.button("Run Docs Smoke Test", key="btn_docs_smoke"):
+            with st.spinner("Running docs smoke test…"):
+                _run_test_command(
+                    "docs_smoke",
+                    ["python3", "tests/test_docs_upload.py"],
+                    timeout=180,
+                    env={"RAG_BASE_URL": RAG_BASE},
+                )
+            st.rerun()
+        _render_test_status("docs_smoke", "Docs Smoke Test")
+
+    with e2e_col:
+        st.markdown("**Kenzo E2E Test Suite**")
+        if st.button("Run Kenzo E2E", key="btn_e2e"):
+            with st.spinner("Running kenzo_e2e_test.sh…"):
+                _run_test_command(
+                    "kenzo_e2e",
+                    ["/bin/zsh", "kenzo_e2e_test.sh"],
+                    timeout=480,
+                )
+            st.rerun()
+        _render_test_status("kenzo_e2e", "Kenzo E2E Test")
+
     st.markdown('</div>', unsafe_allow_html=True)
 
 st.markdown('</div>', unsafe_allow_html=True)

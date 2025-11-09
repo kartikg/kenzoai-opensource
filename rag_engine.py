@@ -1,15 +1,18 @@
-import os, uuid
-import chromadb
-from chromadb.config import Settings
+import os, uuid, tempfile
+from numpy_compat import ensure_numpy_aliases
+
+ensure_numpy_aliases()
+
 from chromadb.utils import embedding_functions
-from PyPDF2 import PdfReader
-import tempfile
+from pypdf import PdfReader
 
-DATA_DIR = os.path.join(os.getcwd(), "data")
-DB_DIR = os.path.join(DATA_DIR, "chroma_db")
-os.makedirs(DB_DIR, exist_ok=True)
+from chroma_helper import persistent_client
+from kenzo_config import get_rag_data_dir, get_chroma_dir
 
-client = chromadb.PersistentClient(path=DB_DIR)
+DATA_DIR = get_rag_data_dir()
+DB_DIR = get_chroma_dir()
+
+client = persistent_client(path=DB_DIR)
 embed_fn = embedding_functions.OllamaEmbeddingFunction(model_name="nomic-embed-text")
 
 def load_pdf_text(pdf_bytes: bytes) -> str:

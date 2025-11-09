@@ -1,7 +1,12 @@
 import os, time
 from typing import List, Dict, Any, Optional
-import chromadb
+from numpy_compat import ensure_numpy_aliases
+
+ensure_numpy_aliases()
+
 from chromadb.utils import embedding_functions
+
+from chroma_helper import persistent_client
 
 APP_DIR = os.path.dirname(__file__)
 DATA_DIR = os.path.join(APP_DIR, "data")
@@ -25,7 +30,7 @@ def _make_embedder():
 
 class SemanticMemory:
     def __init__(self):
-        self.client = chromadb.PersistentClient(path=CHROMA_DIR)
+        self.client = persistent_client(path=CHROMA_DIR)
         self.embedder = _make_embedder()
         try:
             self.col = self.client.get_collection(
