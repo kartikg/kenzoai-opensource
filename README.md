@@ -1,144 +1,138 @@
-Absolutely 👌 — here’s the complete polished, Apple-style README.md for your KenzoAI project — the same one you can drop directly into your repo.
-It’s clean, visual, and written like a product README you’d see from a top AI dev on GitHub.
+
+📘 KenzoAI — Personal AI System
+
+KenzoAI is your always-on, private AI assistant that runs locally on your Mac.
+It combines RAG (Retrieval Augmented Generation), local LLM inference (Ollama / Llama3), and custom agents to assist you across personal and professional tasks — from investments to travel planning, LinkedIn posts, and more.
 
 ⸻
 
+⚙️ Core Features
 
-<!-- ────────────────────────────── -->
-<p align="center">
-  <img src="logo/darklogo.png" width="120" alt="KenzoAI Logo">
-</p>
-
-<h1 align="center">KenzoAI</h1>
-<p align="center">
-  <em>Your Personal AI Server — Private. Local. Smart.</em><br>
-  🧠 Multi-Agent System • 🔒 100% Local • 💻 Built on Streamlit + FastAPI
-</p>
-
-<p align="center">
-  <a href="#-features">Features</a> •
-  <a href="#️-tech-stack">Tech Stack</a> •
-  <a href="#-setup">Setup</a> •
-  <a href="#-roadmap">Roadmap</a>
-</p>
-
----
-
-## ✨ Overview
-**KenzoAI** transforms your Mac into a fully-local, privacy-first AI hub.  
-It runs multiple intelligent agents — each with its own specialty — all accessible through a single, minimal Streamlit interface inspired by Apple design principles.
-
----
-
-## 🧩 Features
-
-| Agent | Description |
-|:------|:-------------|
-| 💼 **Investment Agent** | Analyzes Fidelity / Schwab exports, detects portfolio concentration, and offers concise insights. |
-| ✈️ **Travel Agent** | Suggests flights, hotels, and light itineraries for smarter travel planning. |
-| 📚 **Docs RAG Agent** | Upload and query PDFs or notes using retrieval-augmented generation with local embeddings. |
-| 💬 **LinkedIn Agent** | Crafts thoughtful, professional LinkedIn posts based on your topic and tone preferences. |
-| 🚗 **Cars Agent** | Fetches and summarizes the latest automotive and EV news each morning. |
-| 🎨 **Apple-style UI** | Minimal, responsive interface with light/dark theme toggle. |
-
----
-
-## ⚙️ Tech Stack
-
-| Layer | Tools |
-|:------|:------|
-| **Interface** | Streamlit + Tailwind-style custom CSS |
-| **Backend** | FastAPI + Uvicorn |
-| **LLM Runtime** | Ollama (LLaMA 3.1 8B, local) |
-| **RAG Engine** | ChromaDB + nomic-embed-text |
-| **Storage** | JSON + SQLite (optional) |
-| **Platform** | macOS (M3 MacBook Air / Mac mini) |
-
----
-
-## 🧠 Local Architecture
-
-```text
-┌────────────────────────────┐
-│        Streamlit UI        │
-│  (Apple-style multi-tab)   │
-└────────────┬───────────────┘
-             │
-┌────────────┴────────────┐
-│        FastAPI Server   │
-│   /chat, /cars, /docs…  │
-└────────────┬────────────┘
-             │
-┌────────────┴────────────┐
-│        Ollama LLM       │
-│   LLaMA 3.1 8B / local  │
-└────────────┬────────────┘
-             │
-┌────────────┴────────────┐
-│       ChromaDB RAG      │
-│   Embeddings & Memory   │
-└─────────────────────────┘
+Feature	Description
+🧠 Personal AI Server	Runs locally using FastAPI, Streamlit, and Ollama for chat, RAG, and embeddings.
+📈 Investment Agent	Reads your portfolio CSVs (Fidelity, Schwab, etc.), tracks performance, and suggests daily rebalances.
+🌍 Travel Agent	Plans trips, suggests hotels and activities, and can integrate with live APIs later.
+🚗 Cars Agent	Monitors car news, upcoming models, and personalized recommendations.
+💼 LinkedIn Agent	Generates professional posts from a topic prompt and posting frequency.
+💬 Home Chat Interface	ChatGPT-like Streamlit UI with persistent chat memory, multi-agent support, and streaming responses.
+🧩 Embeddings (Planned)	Add vector-based memory and long-term recall for contextually smarter responses.
+☕️ SwiftBar Integration	Menu bar controller for start/stop/restart/status of the entire KenzoAI stack.
+🪄 macOS Native Integration	Notifications for start/stop, automatic health checks, and live log view.
 
 
 ⸻
 
-🚀 Setup
+🧭 Local Setup
 
-# 1. Clone the repo
-git clone https://github.com/<your-username>/KenzoAI.git
-cd KenzoAI
+1️⃣ Prerequisites
+	•	macOS with Apple Silicon (M1/M2/M3)
+	•	Python 3.11+
+	•	Ollama￼ installed and running
+	•	Homebrew￼ (for SwiftBar & dependencies)
 
-# 2. Run the one-click launcher
-chmod +x run_kenzo.command stop_kenzo.command
-./run_kenzo.command
+⸻
 
-# 3. Open the UI
-open http://localhost:8501
+2️⃣ Folder Structure
 
-To stop everything:
-
-./stop_kenzo.command
+~/Documents/KenzoAI/
+├── app.py                     # Core FastAPI backend
+├── rag_server.py              # RAG server
+├── streamlit_app.py           # UI frontend
+├── embeddings/                # (to be added later)
+├── scripts/
+│   ├── start_kenzo.command
+│   ├── stop_kenzo.command
+│   ├── restart_kenzo.command
+│   └── status_kenzo.command
+├── logo/
+│   ├── darklogo.png
+│   └── lightlogo.png
+├── logs/
+│   ├── core.log
+│   ├── rag.log
+│   └── ui.log
+└── README.md
 
 
 ⸻
 
-🧭 Roadmap
-	•	Auto-refresh Cars Agent summaries at 8 AM
-	•	Embedding viewer and vector insights in UI
-	•	iOS companion app (remote chat + notifications)
-	•	Voice assistant mode
-	•	Animated Apple-style dashboard UI
+🚀 Starting and Stopping KenzoAI
 
-⸻
+✅ Start manually
 
-🧰 Developer Notes
-	•	Virtual environment → venv/
-	•	Logs → logs/
-	•	ChromaDB → data/chroma_db/ (ignored in git)
-	•	Extend agents easily via app.py and research/
+~/Documents/KenzoAI/scripts/start_kenzo.command
 
-⸻
+🛑 Stop manually
 
+~/Documents/KenzoAI/scripts/stop_kenzo.command
 
-<p align="center">
-  <img src="logo/lightlogo.png" width="120" alt="KenzoAI Light Logo"><br>
-  <em>Designed & built by Kartik Gupta</em><br>
-  <a href="https://github.com/<your-username>/KenzoAI">github.com/<your-username>/KenzoAI</a>
-</p>
-```
+🔄 Restart or check status
 
+~/Documents/KenzoAI/scripts/restart_kenzo.command
+~/Documents/KenzoAI/scripts/status_kenzo.command
 
 
 ⸻
 
-✅ To apply it
-	1.	Open VS Code → open KenzoAI/README.md.
-	2.	Replace everything with the text above.
-	3.	Replace <your-username> with your real GitHub username.
-	4.	Save (⌘ + S), then in the terminal:
+🖥️ SwiftBar Menu Bar Helper
+	1.	Install SwiftBar:
 
-git add README.md
-git commit -m "Add polished Apple-style README"
-git push
+brew install --cask swiftbar
 
-Refresh your GitHub repo — it’ll instantly show the beautiful layout.
+
+	2.	Plugin location:
+
+~/Library/Application Support/SwiftBar/plugins/KenzoAI.10s.sh
+
+
+	3.	You’ll see KenzoAI ● in the top macOS menu bar:
+	•	🟢 Green = all services running
+	•	🔴 Red = stopped or unhealthy
+	•	Includes live logs, Start/Stop/Restart buttons
+	4.	To auto-launch on startup:
+	•	System Settings → General → Login Items → add SwiftBar.app
+
+⸻
+
+💾 Recommended .gitignore
+
+venv/
+__pycache__/
+.DS_Store
+logs/
+pids/
+.streamlit/
+.env
+*.local
+
+
+⸻
+
+🧩 Next Roadmap
+
+Feature	Status
+🧠 Vector Embedding + Memory Store	🚧 In Progress
+🪶 Chat history persistence	✅ Implemented (base version)
+🔗 Live API integrations (Yahoo Finance, Travel, etc.)	🚧 Planned
+🪄 SwiftBar logo icon (KenzoAI branding)	⏸ To revisit
+🤖 Agent Auto-suggestions fix	🚧 In progress
+🧭 iOS App access (remote)	💡 Future milestone
+
+
+⸻
+
+💡 Future Vision
+
+KenzoAI will evolve into a fully agentic, context-aware personal assistant that:
+	•	Monitors your portfolio and sends actionable insights
+	•	Manages your travel, bookings, and personal notes
+	•	Generates and posts LinkedIn updates automatically
+	•	Syncs securely across iPhone, iPad, and Mac
+	•	Runs privately with on-device LLMs (no data leaks)
+
+⸻
+
+👨‍💻 Created & Maintained by
+
+Kartik Gupta
+AI | Program Management | Research | Innovation
