@@ -1,99 +1,85 @@
-import os, json, sqlite3, time
+import os, sqlite3, time
 from typing import List, Dict, Any, Optional
 
-APP_DIR = os.path.dirname(__file__)
-DATA_DIR = os.path.join(APP_DIR, "data")
-os.makedirs(DATA_DIR, exist_ok=True)
-
-DB_PATH = os.path.join(DATA_DIR, "kenzoai.db")
-MEMORY_JSON = os.path.join(DATA_DIR, "memory.json")
-
-SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS conversations(
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  agent TEXT NOT NULL,
-  title TEXT NOT NULL,
-  created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS messages(
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  conversation_id INTEGER NOT NULL,
-  ts INTEGER NOT NULL,
-  role TEXT NOT NULL,
-  content TEXT NOT NULL,
-  FOREIGN KEY(conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
-);
-"""
-
-def _conn():
-    con = sqlite3.connect(DB_PATH)
-    con.row_factory = sqlite3.Row
-    return con
+DB_PATH = os.path.join(os.path.expanduser("~"), "Documents", "KenzoAI", "kenzo.db")
 
 def ensure_db():
-    with _conn() as con:
-        con.executescript(SCHEMA_SQL)
+    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+    with sqlite3.connect(DB_PATH) as con:
+        cur = con.cursor()
+        cur.execute("""
+        CREATE TABLE IF NOT EXISTS conversations(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            agent TEXT NOT NULL,
+            title TEXT,
+            created_at INTEGER
+        )""")
+        cur.execute("""
+        CREATE TABLE IF NOT EXISTS messages(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            chat_id INTEGER,
+            role TEXT,
+            content TEXT,
+            created_at INTEGER,
+            FOREIGN KEY(chat_id) REFERENCES conversations(id)
+        )""")
+        cur.execute("""
+        CREATE TABLE IF NOT EXISTS memory(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            key TEXT,
+            value TEXT,
+            created_at INTEGER
+        )""")
+        con.commit()
 
 def list_conversations(agent: str) -> List[Dict[str, Any]]:
-    ensure_db()
-    with _conn() as con:
-        cur = con.execute(
-            "SELECT id, title, created_at FROM conversations WHERE agent=? ORDER BY created_at DESC",
-            (agent,))
-        return [dict(row) for row in cur.fetchall()]
+    with sqlite3.connect(DB_PATH) as con:
+        cur = con.cursor()
+        cur.execute("SELECT id, agent, title, created_at FROM conversations WHERE agent=? ORDER BY id DESC", (agent,))
+        rows = cur.fetchall()
+    return [{"id": r[0], "agent": r[1], "title": r[2], "created_at": r[3]} for r in rows]
 
 def create_conversation(agent: str, title: Optional[str] = None) -> int:
-    ensure_db()
-    title = title or f"{agent} chat {time.strftime('%Y-%m-%d %H:%M')}"
-    now = int(time.time())
-    with _conn() as con:
-        cur = con.execute(
-            "INSERT INTO conversations(agent, title, created_at) VALUES(?,?,?)",
-            (agent, title, now))
+    with sqlite3.connect(DB_PATH) as con:
+        cur = con.cursor()
+        cur.execute("INSERT INTO conversations(agent, title, created_at) VALUES(?,?,?)",
+                    (agent, title or f"{agent} chat", int(time.time())))
+        con.commit()
         return cur.lastrowid
 
-def delete_conversation(conv_id: int) -> None:
-    ensure_db()
-    with _conn() as con:
-        con.execute("DELETE FROM messages WHERE conversation_id=?", (conv_id,))
-        con.execute("DELETE FROM conversations WHERE id=?", (conv_id,))
+def delete_conversation(chat_id: int) -> None:
+    with sqlite3.connect(DB_PATH) as con:
+        cur = con.cursor()
+        cur.execute("DELETE FROM messages WHERE chat_id=?", (chat_id,))
+        cur.execute("DELETE FROM conversations WHERE id=?", (chat_id,))
+        con.commit()
 
-def get_messages(conv_id: int) -> List[Dict[str, Any]]:
-    ensure_db()
-    with _conn() as con:
-        cur = con.execute(
-            "SELECT id, ts, role, content FROM messages WHERE conversation_id=? ORDER BY id ASC",
-            (conv_id,))
-        return [dict(row) for row in cur.fetchall()]
-
-def add_message(conv_id: int, role: str, content: str) -> int:
-    ensure_db()
-    ts = int(time.time())
-    with _conn() as con:
-        cur = con.execute(
-            "INSERT INTO messages(conversation_id, ts, role, content) VALUES(?,?,?,?)",
-            (conv_id, ts, role, content))
+def add_message(chat_id: int, role: str, content: str) -> int:
+    with sqlite3.connect(DB_PATH) as con:
+        cur = con.cursor()
+        cur.execute("INSERT INTO messages(chat_id, role, content, created_at) VALUES(?,?,?,?)",
+                    (chat_id, role, content, int(time.time())))
+        con.commit()
         return cur.lastrowid
 
-def load_memory() -> Dict[str, Any]:
-    if not os.path.exists(MEMORY_JSON):
-        return {"profile": {}, "notes": []}
-    try:
-        with open(MEMORY_JSON, "r") as f:
-            return json.load(f)
-    except Exception:
-        return {"profile": {}, "notes": []}
+def get_messages(chat_id: int) -> List[Dict[str, Any]]:
+    with sqlite3.connect(DB_PATH) as con:
+        cur = con.cursor()
+        cur.execute("SELECT role, content, created_at FROM messages WHERE chat_id=? ORDER BY id ASC", (chat_id,))
+        rows = cur.fetchall()
+    return [{"role": r[0], "content": r[1], "created_at": r[2]} for r in rows]
 
-def save_memory(mem: Dict[str, Any]) -> None:
-    tmp = MEMORY_JSON + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(mem, f, indent=2)
-    os.replace(tmp, MEMORY_JSON)
+def load_memory() -> List[Dict[str, Any]]:
+    with sqlite3.connect(DB_PATH) as con:
+        cur = con.cursor()
+        cur.execute("SELECT id, key, value, created_at FROM memory ORDER BY id DESC")
+        rows = cur.fetchall()
+    return [{"id": r[0], "key": r[1], "value": r[2], "created_at": r[3]} for r in rows]
 
 def upsert_memory_note(text: str) -> Dict[str, Any]:
-    m = load_memory()
-    notes = m.get("notes", [])
-    notes.append({"ts": int(time.time()), "text": text})
-    m["notes"] = notes
-    save_memory(m)
-    return m
+    with sqlite3.connect(DB_PATH) as con:
+        cur = con.cursor()
+        cur.execute("INSERT INTO memory(key, value, created_at) VALUES(?,?,?)",
+                    ("note", text, int(time.time())))
+        con.commit()
+        return {"ok": True}

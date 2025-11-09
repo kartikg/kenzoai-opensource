@@ -1,0 +1,21 @@
+#!/bin/zsh
+set -e
+cd ~/Documents/KenzoAI
+source venv/bin/activate || { python3 -m venv venv; source venv/bin/activate; }
+python -m pip install -U pip >/dev/null
+python -m pip install -r requirements.txt
+
+# ensure Ollama model exists (won't error if already present)
+ollama pull llama3.1:8b || true
+
+# kill previous
+pkill -f "uvicorn app:app" 2>/dev/null || true
+pkill -f "uvicorn rag_server:app" 2>/dev/null || true
+pkill -f "streamlit_app.py" 2>/dev/null || true
+
+# start services
+nohup python -m uvicorn app:app --host 127.0.0.1 --port 8000 > logs/server.log 2>&1 &
+nohup python -m uvicorn rag_server:app --host 127.0.0.1 --port 8010 > logs/rag.log 2>&1 &
+nohup python -m streamlit run streamlit_app.py --server.port 8501 > logs/ui.log 2>&1 &
+
+echo "KenzoAI running → http://localhost:8501"
