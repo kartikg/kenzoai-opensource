@@ -10,12 +10,13 @@ It combines RAG (Retrieval Augmented Generation), local LLM inference (Ollama / 
 
 Feature	Description
 🧠 Personal AI Server	Runs locally using FastAPI, Streamlit, and Ollama for chat, RAG, and embeddings.
-📈 Investment Agent	Reads your portfolio CSVs (Fidelity, Schwab, etc.), tracks performance, and suggests daily rebalances.
+📈 Investment Agent	Reads your portfolio CSVs/PDFs, tracks performance, and suggests daily rebalances inside the Investment tab.
+📄 Statement Upload Workspace	Upload Fidelity/Schwab/etc. statements (CSV + PDF) and manage/delete them directly from the UI.
 🌍 Travel Agent	Plans trips, suggests hotels and activities, and can integrate with live APIs later.
 🚗 Cars Agent	Monitors car news, upcoming models, and personalized recommendations.
 💼 LinkedIn Agent	Generates professional posts from a topic prompt and posting frequency.
 💬 Home Chat Interface	ChatGPT-like Streamlit UI with persistent chat memory, multi-agent support, and streaming responses.
-🧩 Embeddings (Planned)	Add vector-based memory and long-term recall for contextually smarter responses.
+🧩 Local Embeddings	All uploads are embedded on-device (no downloads) so multi-agent chats can reference docs + statements privately.
 ☕️ SwiftBar Integration	Menu bar controller for start/stop/restart/status of the entire KenzoAI stack.
 🪄 macOS Native Integration	Notifications for start/stop, automatic health checks, and live log view.
 
@@ -136,3 +137,23 @@ KenzoAI will evolve into a fully agentic, context-aware personal assistant that:
 
 Kartik Gupta
 AI | Program Management | Research | Innovation
+
+⸻
+
+📄 Statement Upload & Portfolio Sync
+
+- Open the **Statement Upload** workspace in Streamlit to ingest brokerage statements and manage them in one place.
+- Supported file types: **CSV** (preferred) and **PDF**. The CSV parser understands Fidelity/Schwab headers such as `"Qty (Quantity)"`, `"Mkt Val (Market Value)"`, etc. PDFs are chunked for RAG context but do not currently populate the dashboard.
+- Uploaded files are stored under `~/Documents/KenzoAI/portfolio/statements/` and tracked in SQLite alongside parsed holdings. Delete a row from the UI to remove both the on-disk file and its embeddings.
+- The Investment tab now uses `/portfolio/summary`, which pulls the latest parsed CSV holdings (with automatic re-parsing if needed) so the table and metrics always match your uploads.
+
+🧪 Monitor Tab Smoke Tests
+
+- The **Monitor** workspace now includes buttons to run the docs-upload smoke test (`tests/test_docs_upload.py`) and the end-to-end shell suite (`kenzo_e2e_test.sh`).
+- Each run streams logs into the UI, timestamps the result, and lets you re-run after code changes without leaving Streamlit.
+
+⚙️ Config Notes
+
+- All paths (DB, chroma, statements, logos) can be overridden via `KENZO_BASE_DIR` or per-resource env vars (see `kenzo_config.py`).
+- `KENZO_API_BASE_URL` / `KENZO_RAG_BASE_URL` allow pointing the UI at remote servers if you deploy the FastAPI or RAG services elsewhere.
+- Chroma now uses local hash embeddings by default—no external downloads—so uploads stay fast and private.
