@@ -3,7 +3,7 @@ from pathlib import Path
 import requests
 import pandas as pd
 import streamlit as st
-from typing import Optional
+from typing import Optional, List
 
 from kenzo_config import (
     get_logo_dir,
@@ -26,6 +26,7 @@ def _init_state():
     ss.setdefault("li_posts", [])
     ss.setdefault("fire_prompt", None)
     ss.setdefault("test_results", {})
+    ss.setdefault("portfolio_account", "Investment")
 _init_state()
 
 def approx_tokens(text: str) -> int:
@@ -165,6 +166,22 @@ def fetch_suggest(agent: str, chat_id: int):
         pass
     return []
 
+
+def fetch_accounts() -> List[str]:
+    try:
+        resp = requests.get(f"{API_BASE}/investment/accounts", timeout=10)
+        if resp.ok:
+            accounts = resp.json().get("accounts", [])
+            accounts = [a for a in accounts if a]
+            dedup = []
+            for acct in accounts:
+                if acct not in dedup:
+                    dedup.append(acct)
+            return dedup or ["Investment", "Retirement"]
+    except Exception:
+        pass
+    return ["Investment", "Retirement"]
+
 def send_prompt_stream(agent: str, chat_id: int, prompt: str):
     st.session_state["metrics"][agent]["sent_tokens"] += approx_tokens(prompt)
     st.session_state["metrics"][agent]["messages"] += 1
@@ -248,20 +265,68 @@ if menu == "Home":
 elif menu == "Investment":
     st.markdown('<div class="card">', unsafe_allow_html=True)
     st.markdown("<div class='h1'>Portfolio Dashboard</div>", unsafe_allow_html=True)
+    accounts = fetch_accounts()
+    default_acct = st.session_state.get("portfolio_account", accounts[0])
+    if default_acct not in accounts:
+        default_acct = accounts[0]
+    portfolio_acct = st.selectbox("Account", accounts, index=accounts.index(default_acct))
+    st.session_state["portfolio_account"] = portfolio_acct
     try:
-        r = requests.get(f"{API_BASE}/portfolio/summary", timeout=10)
-        data = r.json() if r.ok else {"positions":[],"summary":{"portfolio_value":0,"allocations_pct":{},"signals":[]}}
-        summary = data.get("summary",{})
-        c1,c2,c3 = st.columns(3)
-        c1.metric("Portfolio Value", f"${summary.get('portfolio_value',0):,}")
-        c2.metric("Assets", f"{len(summary.get('allocations_pct',{}))}")
-        c3.metric("Signals", f"{len(summary.get('signals',[]))}")
-        if data.get("positions"):
-            st.dataframe(pd.DataFrame(data["positions"]), use_container_width=True, hide_index=True)
+        r = requests.get(f"{API_BASE}/portfolio/summary", timeout=20)
+        data = r.json() if r.ok else {"overall": {}, "accounts": {}}
+        overall = data.get("overall", {})
+        value = overall.get("portfolio_value") or 0
+        cost_basis = overall.get("cost_basis") or 0
+        gain = overall.get("unrealized_gain") or (value - cost_basis)
+        gain_pct = overall.get("unrealized_gain_pct")
+        holdings = overall.get("holdings", 0)
+        st.markdown("#### Overall Portfolio")
+        c1, c2, c3, c4, c5 = st.columns(5)
+        c1.metric("Portfolio Value", f"${value:,.0f}")
+        c2.metric("Cost Basis", f"${cost_basis:,.0f}")
+        c3.metric("Unrealized Gain", f"${gain:,.0f}")
+        c4.metric("Gain %", f"{gain_pct:.2f}%" if gain_pct is not None else "–")
+        c5.metric("Holdings", str(holdings))
+
+        acct_payload = data.get("accounts", {})
+        if acct_payload:
+            st.markdown("#### Account Breakdown")
+            ordered_accounts = ["Investment", "Retirement"]
+            ordered_accounts += [acct for acct in acct_payload.keys() if acct not in ordered_accounts]
+            for acct_name in ordered_accounts:
+                payload = acct_payload.get(acct_name)
+                if not payload:
+                    continue
+                summary = payload.get("summary", {})
+                positions = payload.get("positions", [])
+                st.markdown(f"##### {acct_name} Portfolio")
+                cols = st.columns(4)
+                cols[0].metric("Value", f"${summary.get('portfolio_value',0):,.0f}")
+                cols[1].metric("Cost Basis", f"${summary.get('cost_basis',0):,.0f}")
+                cols[2].metric("Gain", f"${summary.get('unrealized_gain',0):,.0f}")
+                gain_pct_acct = summary.get("unrealized_gain_pct")
+                cols[3].metric("Gain %", f"{gain_pct_acct:.2f}%" if gain_pct_acct is not None else "–")
+                if positions:
+                    table_rows = []
+                    for p in positions:
+                        table_rows.append({
+                            "symbol": p.get("symbol"),
+                            "quantity": p.get("quantity"),
+                            "avg_cost": p.get("avg_cost"),
+                            "cost_basis": p.get("cost_basis"),
+                            "last_price": p.get("last_price"),
+                            "market_value": p.get("market_value"),
+                            "unrealized_gain": p.get("unrealized_gain"),
+                            "unrealized_gain_pct": p.get("unrealized_gain_pct"),
+                            "currency": p.get("currency", "USD"),
+                        })
+                    st.dataframe(pd.DataFrame(table_rows), use_container_width=True, hide_index=True)
+                else:
+                    st.info("No holdings for this account yet.")
         else:
             st.info("Upload positions later, then refresh.")
-    except:
-        st.info("Upload positions later, then refresh.")
+    except Exception as e:
+        st.info(f"Upload positions later, then refresh. ({e})")
     st.markdown('</div>', unsafe_allow_html=True)
     chat_section("Investment", "Investment Agent", "Ask about allocations, risks, rebalancing…")
 
@@ -269,6 +334,18 @@ elif menu == "Statement Upload":
     st.markdown('<div class="card">', unsafe_allow_html=True)
     st.markdown("<div class='h1'>Statement Uploads</div>", unsafe_allow_html=True)
     st.caption("Upload CSV or PDF statements for the Investment agent to learn from.")
+    account_options = ["Investment", "Retirement"]
+    current_acct = st.session_state.get("portfolio_account", "Investment")
+    try:
+        fetched_accounts = fetch_accounts()
+        for acct in fetched_accounts:
+            if acct not in account_options:
+                account_options.append(acct)
+    except Exception:
+        pass
+    acct_index = account_options.index(current_acct) if current_acct in account_options else 0
+    upload_account = st.selectbox("Account Type", account_options, index=acct_index)
+    st.session_state["portfolio_account"] = upload_account
     files = st.file_uploader("Upload statements", type=["csv","pdf"], accept_multiple_files=True)
     if st.button("Upload Files", disabled=not files):
         for f in files:
@@ -277,6 +354,7 @@ elif menu == "Statement Upload":
                 try:
                     resp = requests.post(
                         f"{API_BASE}/investment/statements/upload",
+                        params={"account_type": upload_account},
                         files={"file": (f.name, f.getvalue(), mime)},
                         timeout=240,
                     )
@@ -306,16 +384,42 @@ elif menu == "Statement Upload":
         for row in statements:
             ts = int(row.get("uploaded_at", 0) or 0)
             human = time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else "—"
-            table_rows.append({"ID": row.get("id"), "Filename": row.get("filename"), "Uploaded": human})
+            table_rows.append({
+                "ID": row.get("id"),
+                "Filename": row.get("filename"),
+                "Account": row.get("account_type", "Investment"),
+                "Uploaded": human
+            })
         st.dataframe(pd.DataFrame(table_rows), use_container_width=True, hide_index=True)
         st.markdown("### Manage Files")
         for row in statements:
-            cols = st.columns([5,3,2])
+            cols = st.columns([4,3,2,2])
             ts = int(row.get("uploaded_at", 0) or 0)
             human = time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else "—"
             cols[0].markdown(f"**{row.get('filename')}**")
-            cols[1].write(human)
-            if cols[2].button("Delete", key=f"del_stmt_{row['id']}"):
+            acct = row.get("account_type", "Investment")
+            new_acct = cols[1].selectbox(
+                "Account",
+                account_options,
+                index=account_options.index(acct) if acct in account_options else 0,
+                key=f"acct_sel_{row['id']}"
+            )
+            if new_acct != acct:
+                try:
+                    resp = requests.post(
+                        f"{API_BASE}/investment/statements/{row['id']}/account",
+                        params={"account_type": new_acct},
+                        timeout=20
+                    )
+                    if resp.ok:
+                        st.success(f"Updated {row.get('filename')} to {new_acct}")
+                    else:
+                        st.error(resp.text)
+                except Exception as e:
+                    st.error(e)
+                st.rerun()
+            cols[2].write(human)
+            if cols[3].button("Delete", key=f"del_stmt_{row['id']}"):
                 try:
                     resp = requests.delete(f"{API_BASE}/investment/statements/{row['id']}", timeout=30)
                     if resp.ok:

@@ -10,3 +10,4 @@ sentence-transformers==3.0.1
 chromadb==0.4.24
 pypdf==4.3.1
 tqdm==4.66.5
+yfinance==0.2.48

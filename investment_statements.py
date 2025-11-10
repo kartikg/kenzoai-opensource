@@ -1,5 +1,5 @@
 import os, time, uuid, sqlite3, tempfile, io, hashlib, re
-from typing import List, Dict, Optional
+from typing import List, Dict, Optional, Tuple
 
 from numpy_compat import ensure_numpy_aliases
 
@@ -8,6 +8,7 @@ ensure_numpy_aliases()
 from chromadb.utils import embedding_functions
 from pypdf import PdfReader
 import pandas as pd
+import yfinance as yf
 
 from chroma_helper import persistent_client
 from kenzo_config import get_base_dir, get_chroma_dir, get_db_path
@@ -24,9 +25,13 @@ def _connect() -> sqlite3.Connection:
 
 SYMBOL_COLS = ["symbol", "ticker", "security", "fund"]
 QTY_COLS = ["quantity", "qty", "shares", "units"]
-COST_COLS = ["avg cost", "cost basis", "cost" , "average cost"]
+COST_COLS = ["avg cost", "cost basis", "cost", "average cost"]
 VALUE_COLS = ["market value", "mkt val", "value", "current value"]
 PRICE_COLS = ["price", "last price", "current price", "close"]
+DEFAULT_ACCOUNT = "Investment"
+ALT_ACCOUNT = "Retirement"
+_PRICE_CACHE: Dict[str, Tuple[float, float]] = {}
+_PRICE_TTL = 60 * 60  # 1 hour
 
 
 class LocalHashEmbeddingFunction(embedding_functions.EmbeddingFunction):
@@ -51,6 +56,17 @@ class LocalHashEmbeddingFunction(embedding_functions.EmbeddingFunction):
 
 def _embedding_or_default():
     return LocalHashEmbeddingFunction()
+
+
+def normalize_account_type(value: Optional[str]) -> str:
+    if not value:
+        return DEFAULT_ACCOUNT
+    clean = value.strip().title()
+    if not clean:
+        return DEFAULT_ACCOUNT
+    if clean.lower().startswith("retire"):
+        return ALT_ACCOUNT
+    return clean
 
 
 def _chunk_text(text: str, size: int = 800, overlap: int = 120) -> List[str]:
@@ -92,13 +108,13 @@ class InvestmentKnowledge:
             embedding_function=self.embedder
         )
 
-    def _insert_record(self, filename: str, stored_path: str) -> Dict:
+    def _insert_record(self, filename: str, stored_path: str, account_type: str) -> Dict:
         ts = int(time.time())
         with _connect() as con:
             cur = con.cursor()
             cur.execute(
-                "INSERT INTO investment_statements(filename, stored_path, uploaded_at) VALUES(?,?,?)",
-                (filename, stored_path, ts)
+                "INSERT INTO investment_statements(filename, stored_path, uploaded_at, account_type) VALUES(?,?,?,?)",
+                (filename, stored_path, ts, account_type)
             )
             con.commit()
             return {"id": cur.lastrowid, "uploaded_at": ts}
@@ -106,10 +122,10 @@ class InvestmentKnowledge:
     def list_records(self) -> List[Dict]:
         with _connect() as con:
             cur = con.cursor()
-            cur.execute("SELECT id, filename, stored_path, uploaded_at FROM investment_statements ORDER BY uploaded_at DESC")
+            cur.execute("SELECT id, filename, stored_path, uploaded_at, account_type FROM investment_statements ORDER BY uploaded_at DESC")
             rows = cur.fetchall()
         return [
-            {"id": r[0], "filename": r[1], "stored_path": r[2], "uploaded_at": r[3]}
+            {"id": r[0], "filename": r[1], "stored_path": r[2], "uploaded_at": r[3], "account_type": r[4] or DEFAULT_ACCOUNT}
             for r in rows
         ]
 
@@ -135,7 +151,7 @@ class InvestmentKnowledge:
         _delete_positions(statement_id)
         return True
 
-    def ingest_file(self, filename: str, data: bytes) -> Dict:
+    def ingest_file(self, filename: str, data: bytes, account_type: Optional[str] = None) -> Dict:
         ext = filename.lower().rsplit('.', 1)[-1] if '.' in filename else ''
         if ext not in {"pdf", "csv"}:
             raise ValueError("Only PDF and CSV files are supported.")
@@ -154,7 +170,8 @@ class InvestmentKnowledge:
             os.remove(stored_path)
             raise ValueError("No text content extracted from the file.")
 
-        rec = self._insert_record(filename, stored_path)
+        acct = normalize_account_type(account_type)
+        rec = self._insert_record(filename, stored_path, acct)
         statement_id = rec["id"]
         chunks = _chunk_text(text)
         if chunks:
@@ -190,8 +207,8 @@ class InvestmentKnowledge:
 _store = InvestmentKnowledge()
 
 
-def save_statement(filename: str, data: bytes) -> Dict:
-    return _store.ingest_file(filename, data)
+def save_statement(filename: str, data: bytes, account_type: Optional[str] = None) -> Dict:
+    return _store.ingest_file(filename, data, account_type)
 
 
 def list_statements() -> List[Dict]:
@@ -202,43 +219,61 @@ def delete_statement(statement_id: int) -> bool:
     return _store.delete_record(statement_id)
 
 
+def update_statement_account(statement_id: int, account_type: str) -> bool:
+    acct = normalize_account_type(account_type)
+    with _connect() as con:
+        cur = con.cursor()
+        cur.execute("UPDATE investment_statements SET account_type=? WHERE id=?", (acct, statement_id))
+        updated = cur.rowcount
+        con.commit()
+    return updated > 0
+
+
 def investment_context(query: str, k: int = 4) -> str:
     return _store.context_for(query, k=k)
 
 
-def latest_positions() -> List[Dict[str, Optional[float]]]:
-    with _connect() as con:
-        cur = con.cursor()
-        cur.execute("SELECT id, filename, stored_path FROM investment_statements ORDER BY uploaded_at DESC")
-        statements = cur.fetchall()
+def latest_positions(account_type: Optional[str] = None) -> List[Dict[str, Optional[float]]]:
+    acct = None if account_type is None else normalize_account_type(account_type)
+    statements = _list_statements_by_account(acct)
+    combined: Dict[str, Dict[str, Optional[float]]] = {}
     for statement_id, fname, path in statements:
-        rows = _fetch_positions(statement_id)
-        if rows:
-            return _rows_to_positions(rows)
-        if fname and fname.lower().endswith(".csv"):
-            _reparse_statement(statement_id, path)
-            rows = _fetch_positions(statement_id)
-            if rows:
-                return _rows_to_positions(rows)
-    positions = []
+        rows = _statement_rows(statement_id, fname, path)
+        for sym, qty, avg, val, cost, currency in rows:
+            if not sym:
+                continue
+            symbol = sym.upper()
+            entry = combined.setdefault(symbol, {
+                "symbol": symbol,
+                "quantity": 0.0,
+                "cost_basis": 0.0,
+                "avg_cost": avg,
+                "market_value": 0.0,
+                "currency": currency or "USD",
+            })
+            quantity = qty or 0.0
+            entry["quantity"] = (entry.get("quantity") or 0.0) + quantity
+            basis = cost if cost is not None else (quantity * avg if avg is not None else None)
+            if basis is not None:
+                entry["cost_basis"] = (entry.get("cost_basis") or 0.0) + basis
+            if val is not None:
+                entry["market_value"] = (entry.get("market_value") or 0.0) + val
+    positions = list(combined.values())
+    for p in positions:
+        qty = p.get("quantity") or 0.0
+        cost = p.get("cost_basis")
+        if qty and cost:
+            p["avg_cost"] = round(cost / qty, 4)
+    _apply_market_prices(positions)
+    _attach_cost_metrics(positions)
     return positions
 
 
-def portfolio_snapshot() -> Optional[Dict[str, Dict]]:
-    positions = latest_positions()
+def portfolio_snapshot(account_type: Optional[str] = None) -> Optional[Dict[str, Dict]]:
+    positions = latest_positions(account_type)
     if not positions:
         return None
-    total = sum(p.get("market_value") or 0 for p in positions)
-    allocations = {}
-    if total > 0:
-        for p in positions:
-            val = p.get("market_value") or 0
-            allocations[p["symbol"]] = round(val / total * 100, 2) if val else 0
-    summary = {
-        "portfolio_value": round(total, 2),
-        "allocations_pct": allocations,
-        "signals": []
-    }
+    summary = _summarize_positions(positions)
     return {"positions": positions, "summary": summary}
 
 
@@ -260,13 +295,14 @@ def _replace_positions(statement_id: int, positions: List[Dict[str, Optional[flo
                 p.get("quantity"),
                 p.get("avg_cost"),
                 p.get("market_value"),
+                p.get("cost_basis"),
                 p.get("currency", "USD")
             )
             for p in positions
         ]
         if rows:
             cur.executemany(
-                "INSERT INTO investment_positions(statement_id, symbol, quantity, avg_cost, market_value, currency) VALUES(?,?,?,?,?,?)",
+                "INSERT INTO investment_positions(statement_id, symbol, quantity, avg_cost, market_value, cost_basis, currency) VALUES(?,?,?,?,?,?,?)",
                 rows
             )
         con.commit()
@@ -289,7 +325,7 @@ def _fetch_positions(statement_id: int) -> List[tuple]:
     with _connect() as con:
         cur = con.cursor()
         cur.execute(
-            "SELECT symbol, quantity, avg_cost, market_value, currency FROM investment_positions WHERE statement_id=?",
+            "SELECT symbol, quantity, avg_cost, market_value, cost_basis, currency FROM investment_positions WHERE statement_id=?",
             (statement_id,)
         )
         return cur.fetchall()
@@ -297,15 +333,120 @@ def _fetch_positions(statement_id: int) -> List[tuple]:
 
 def _rows_to_positions(rows: List[tuple]) -> List[Dict[str, Optional[float]]]:
     result = []
-    for sym, qty, avg, val, currency in rows:
+    for sym, qty, avg, val, cost, currency in rows:
         result.append({
             "symbol": sym,
             "quantity": qty,
             "avg_cost": avg,
             "market_value": val,
+            "cost_basis": cost,
             "currency": currency or "USD"
         })
     return result
+
+
+def list_account_types() -> List[str]:
+    with _connect() as con:
+        cur = con.cursor()
+        cur.execute("SELECT DISTINCT account_type FROM investment_statements ORDER BY account_type ASC")
+        rows = cur.fetchall()
+    accounts = [normalize_account_type(row[0]) for row in rows if row and row[0]]
+    dedup: List[str] = []
+    for acct in accounts:
+        if acct not in dedup:
+            dedup.append(acct)
+    if DEFAULT_ACCOUNT not in dedup:
+        dedup.insert(0, DEFAULT_ACCOUNT)
+    if ALT_ACCOUNT not in dedup:
+        dedup.append(ALT_ACCOUNT)
+    return dedup
+
+
+def _list_statements_by_account(account_type: Optional[str]) -> List[tuple]:
+    with _connect() as con:
+        cur = con.cursor()
+        if account_type:
+            cur.execute(
+                "SELECT id, filename, stored_path FROM investment_statements WHERE account_type=? ORDER BY uploaded_at DESC",
+                (account_type,)
+            )
+        else:
+            cur.execute("SELECT id, filename, stored_path FROM investment_statements ORDER BY uploaded_at DESC")
+        return cur.fetchall()
+
+
+def _statement_rows(statement_id: int, filename: Optional[str], stored_path: Optional[str]) -> List[tuple]:
+    if filename and filename.lower().endswith(".csv"):
+        _reparse_statement(statement_id, stored_path)
+    rows = _fetch_positions(statement_id)
+    return rows
+
+
+def _apply_market_prices(positions: List[Dict[str, Optional[float]]]) -> None:
+    symbols = [p.get("symbol") for p in positions if p.get("symbol")]
+    prices = _fetch_live_prices(symbols)
+    for p in positions:
+        sym = p.get("symbol")
+        qty = p.get("quantity") or 0
+        price = prices.get(sym.upper()) if sym else None
+        if price is not None and qty:
+            p["market_value"] = round(price * qty, 2)
+            p["last_price"] = round(price, 4)
+
+
+def _attach_cost_metrics(positions: List[Dict[str, Optional[float]]]) -> None:
+    for p in positions:
+        qty = p.get("quantity") or 0
+        avg = p.get("avg_cost")
+        cost_basis = p.get("cost_basis")
+        if cost_basis is None and avg is not None:
+            cost_basis = qty * avg
+        if cost_basis is not None:
+            cost_basis = round(cost_basis, 2)
+            p["cost_basis"] = cost_basis
+        value = p.get("market_value")
+        if value is not None and cost_basis not in (None, 0):
+            gain = value - cost_basis
+            p["unrealized_gain"] = round(gain, 2)
+            p["unrealized_gain_pct"] = round((gain / cost_basis) * 100, 2)
+
+
+def _summarize_positions(positions: List[Dict[str, Optional[float]]]) -> Dict[str, Optional[float]]:
+    total_value = sum(p.get("market_value") or 0 for p in positions)
+    total_cost = sum(p.get("cost_basis") or 0 for p in positions if p.get("cost_basis") is not None)
+    gain = total_value - total_cost
+    gain_pct = (gain / total_cost * 100) if total_cost else None
+    allocations_pct: Dict[str, float] = {}
+    if total_value:
+        for p in positions:
+            value = p.get("market_value") or 0
+            if value:
+                allocations_pct[p["symbol"]] = round(value / total_value * 100, 2)
+    return {
+        "portfolio_value": round(total_value, 2),
+        "cost_basis": round(total_cost, 2),
+        "unrealized_gain": round(gain, 2),
+        "unrealized_gain_pct": round(gain_pct, 2) if gain_pct is not None else None,
+        "allocations_pct": allocations_pct,
+        "holdings": len(positions),
+    }
+
+
+def account_value_totals() -> Dict[str, Dict[str, float]]:
+    totals: Dict[str, Dict[str, float]] = {}
+    for acct in list_account_types():
+        positions = latest_positions(acct)
+        if not positions:
+            continue
+        summary = _summarize_positions(positions)
+        totals[acct] = {
+            "value": summary["portfolio_value"],
+            "cost_basis": summary["cost_basis"],
+            "unrealized_gain": summary["unrealized_gain"],
+            "unrealized_gain_pct": summary["unrealized_gain_pct"] or 0.0,
+            "holdings": summary["holdings"],
+        }
+    return totals
 
 
 def _trim_to_header(text: str) -> Optional[str]:
@@ -363,7 +504,10 @@ def _extract_positions_from_csv(text: str) -> List[Dict[str, Optional[float]]]:
         qty = _to_float(row[qty_col]) or 0
         if not qty:
             continue
-        avg_cost = _to_float(row[cost_col]) if cost_col else None
+        cost_total = _to_float(row[cost_col]) if cost_col else None
+        avg_cost = None
+        if cost_total is not None and qty:
+            avg_cost = cost_total / qty
         market_value = _to_float(row[val_col]) if val_col else None
         if market_value is None and price_col:
             price = _to_float(row[price_col])
@@ -374,6 +518,7 @@ def _extract_positions_from_csv(text: str) -> List[Dict[str, Optional[float]]]:
             "quantity": round(qty, 6),
             "avg_cost": avg_cost,
             "market_value": market_value,
+            "cost_basis": cost_total,
             "currency": "USD"
         })
     return positions
@@ -391,3 +536,43 @@ def _to_float(value: Optional[object]) -> Optional[float]:
         return float(s)
     except Exception:
         return None
+
+
+def _fetch_live_prices(symbols: List[str]) -> Dict[str, float]:
+    if os.getenv("KENZO_SKIP_YFINANCE"):
+        return {}
+    unique = {sym.upper() for sym in symbols if sym}
+    now = time.time()
+    results: Dict[str, float] = {}
+    fetch: List[str] = []
+    for sym in unique:
+        cached = _PRICE_CACHE.get(sym)
+        if cached and now - cached[1] < _PRICE_TTL:
+            results[sym] = cached[0]
+        else:
+            fetch.append(sym)
+    if not fetch:
+        return results
+    try:
+        tickers = yf.Tickers(" ".join(fetch))
+        for sym in fetch:
+            price = None
+            ticker = tickers.tickers.get(sym)
+            if ticker:
+                info = getattr(ticker, "fast_info", None)
+                if info:
+                    price = info.get("last_price") or info.get("last_close") or info.get("previous_close")
+                if price is None:
+                    try:
+                        hist = ticker.history(period="1d")
+                        if not hist.empty:
+                            price = float(hist["Close"].iloc[-1])
+                    except Exception:
+                        price = None
+            if price is not None:
+                price = float(price)
+                _PRICE_CACHE[sym] = (price, now)
+                results[sym] = price
+    except Exception:
+        pass
+    return results

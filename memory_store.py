@@ -44,7 +44,8 @@ def ensure_db():
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             filename TEXT NOT NULL,
             stored_path TEXT NOT NULL,
-            uploaded_at INTEGER NOT NULL
+            uploaded_at INTEGER NOT NULL,
+            account_type TEXT NOT NULL DEFAULT 'Investment'
         )""")
         cur.execute("""
         CREATE TABLE IF NOT EXISTS investment_positions(
@@ -54,11 +55,22 @@ def ensure_db():
             quantity REAL,
             avg_cost REAL,
             market_value REAL,
+            cost_basis REAL,
             currency TEXT,
             FOREIGN KEY(statement_id) REFERENCES investment_statements(id)
         )""")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_positions_statement ON investment_positions(statement_id)")
+        _ensure_column(con, "investment_statements", "account_type", "TEXT NOT NULL DEFAULT 'Investment'")
+        _ensure_column(con, "investment_positions", "cost_basis", "REAL")
         con.commit()
+
+
+def _ensure_column(con: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
+    cur = con.cursor()
+    cur.execute(f"PRAGMA table_info({table})")
+    cols = {row[1] for row in cur.fetchall()}
+    if column not in cols:
+        cur.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
 def list_conversations(agent: str) -> List[Dict[str, Any]]:
     with _connect() as con:

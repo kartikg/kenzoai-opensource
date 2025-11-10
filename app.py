@@ -13,8 +13,11 @@ from investment_statements import (
     save_statement,
     list_statements as list_investment_statements,
     delete_statement as delete_investment_statement,
+    update_statement_account,
     investment_context,
     portfolio_snapshot,
+    list_account_types,
+    account_value_totals,
 )
 
 # ---------- Boot ----------
@@ -191,8 +194,11 @@ def chat_stream(in_: ChatIn):
 # ---------- Investment portfolio ----------
 @app.get("/portfolio/summary")
 def portfolio_summary():
-    snap = portfolio_snapshot()
-    if snap:
+    accounts_payload: Dict[str, Dict[str, Any]] = {}
+    for acct in list_account_types():
+        snap = portfolio_snapshot(acct)
+        if not snap:
+            continue
         positions = [
             {
                 "symbol": p["symbol"],
@@ -200,20 +206,40 @@ def portfolio_summary():
                 "avg_cost": p.get("avg_cost"),
                 "market_value": p.get("market_value"),
                 "currency": p.get("currency", "USD"),
+                "cost_basis": p.get("cost_basis"),
+                "unrealized_gain": p.get("unrealized_gain"),
+                "unrealized_gain_pct": p.get("unrealized_gain_pct"),
+                "last_price": p.get("last_price"),
             }
             for p in snap["positions"]
         ]
-        return {"positions": positions, "summary": snap["summary"]}
-    # fallback placeholder
-    positions = [
-        {"symbol":"AAPL","quantity":50,"avg_cost":120.0,"market_value": 50*190.0},
-        {"symbol":"VTI","quantity":80,"avg_cost":200.0,"market_value": 80*260.0},
-        {"symbol":"TSLA","quantity":20,"avg_cost":180.0,"market_value": 20*230.0},
-    ]
-    total = sum(p["market_value"] for p in positions)
-    alloc = {p["symbol"]: round(p["market_value"]/total*100,2) for p in positions}
-    signals = ["Upload a statement to see live data"]
-    return {"positions": positions, "summary": {"portfolio_value": total, "allocations_pct": alloc, "signals": signals}}
+        accounts_payload[acct] = {"summary": snap["summary"], "positions": positions}
+    overall = _aggregate_overall(accounts_payload)
+    if not accounts_payload:
+        return {"overall": overall, "accounts": {}}
+    return {"overall": overall, "accounts": accounts_payload}
+
+
+def _aggregate_overall(accounts_payload: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    if not accounts_payload:
+        return {"portfolio_value": 0, "cost_basis": 0, "unrealized_gain": 0, "unrealized_gain_pct": None, "holdings": 0}
+    total_value = 0.0
+    total_cost = 0.0
+    holdings = 0
+    for payload in accounts_payload.values():
+        summary = payload.get("summary", {})
+        total_value += summary.get("portfolio_value") or 0
+        total_cost += summary.get("cost_basis") or 0
+        holdings += summary.get("holdings") or 0
+    gain = total_value - total_cost
+    gain_pct = (gain / total_cost * 100) if total_cost else None
+    return {
+        "portfolio_value": round(total_value, 2),
+        "cost_basis": round(total_cost, 2),
+        "unrealized_gain": round(gain, 2),
+        "unrealized_gain_pct": round(gain_pct, 2) if gain_pct is not None else None,
+        "holdings": holdings,
+    }
 
 # ---------- Travel ----------
 @app.get("/travel/flights")
@@ -225,10 +251,10 @@ def travel_flights(origin: str, dest: str, depart: str, return_date: Optional[st
 
 # ---------- Investment Statements ----------
 @app.post("/investment/statements/upload")
-async def upload_statement(file: UploadFile = File(...)):
+async def upload_statement(file: UploadFile = File(...), account_type: str = Query("Investment")):
     try:
         data = await file.read()
-        record = save_statement(file.filename, data)
+        record = save_statement(file.filename, data, account_type)
         return {"ok": True, "statement": record}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -241,12 +267,25 @@ def get_statements():
     return {"statements": list_investment_statements()}
 
 
+@app.get("/investment/accounts")
+def get_investment_accounts():
+    return {"accounts": list_account_types()}
+
+
 @app.delete("/investment/statements/{statement_id}")
 def delete_statement_api(statement_id: int):
     ok = delete_investment_statement(statement_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Statement not found")
     return {"ok": True}
+
+
+@app.post("/investment/statements/{statement_id}/account")
+def update_statement_account_api(statement_id: int, account_type: str = Query(...)):
+    ok = update_statement_account(statement_id, account_type)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Statement not found")
+    return {"ok": True, "account_type": account_type}
 
 # ---------- LinkedIn (robust; accepts mixed types) ----------
 @app.post("/linkedin/generate")
