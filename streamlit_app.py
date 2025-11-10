@@ -37,28 +37,53 @@ def approx_tokens(text: str) -> int:
 
 def apply_theme_css(theme: str):
     if theme == "light":
-        bg, text = "#FFFFFF", "#101114"
-        card, card2 = "#F7F8FA", "#ECEFF4"
-        divider = "rgba(0,0,0,0.08)"
-        bubble_me, bubble_ai = "#E9F2FF", "#F2F3F5"
-        shadow = "0 8px 28px rgba(0,0,0,0.06)"
+        bg, text = "#FDFDFD", "#0C101A"
+        card, card2 = "#FFFFFF", "#F2F4F8"
+        divider = "rgba(12,16,26,0.08)"
+        bubble_me, bubble_ai = "#E6F0FF", "#F5F6FA"
+        shadow = "0 15px 35px rgba(15,19,30,0.08)"
+        accent = "#2563EB"
+        sidebar_bg = "#F5F6FB"
     else:
-        bg, text = "#0D1117", "#F5F7FA"
-        card, card2 = "#111827", "#1B2332"
+        bg, text = "#050910", "#F5F7FA"
+        card, card2 = "rgba(15,20,32,0.92)", "rgba(18,26,44,0.85)"
         divider = "rgba(255,255,255,0.08)"
-        bubble_me, bubble_ai = "#0C2C4C", "#121826"
-        shadow = "0 12px 36px rgba(0,0,0,0.35)"
+        bubble_me, bubble_ai = "#0D2142", "#121A2F"
+        shadow = "0 18px 45px rgba(0,0,0,0.45)"
+        accent = "#4ADE80"
+        sidebar_bg = "#0B1324"
     st.markdown(f"""
     <style>
-    html, body, .stApp {{ background:{bg}; color:{text}; }}
-    .shell {{ max-width:1120px; margin:0 auto; padding: 8px 8px 28px; }}
-    .card {{ background:{card}; border:1px solid {divider}; border-radius:18px; padding:16px 18px; margin:10px 0 18px; box-shadow:{shadow}; }}
-    .subcard {{ background:{card2}; border:1px solid {divider}; border-radius:14px; padding:12px 14px; }}
-    .h1 {{ font-weight:800; font-size:1.35rem; margin:0 0 6px 0; }}
+    html, body, .stApp {{ background:{bg}; color:{text}; font-family:"Inter","Helvetica Neue",sans-serif; }}
+    .stApp header {{ background: transparent; }}
+    .shell {{ max-width:1180px; margin:0 auto; padding: 12px 18px 40px; }}
+    .card {{ background:{card}; border:1px solid {divider}; border-radius:22px; padding:20px 24px; margin:16px 0 24px; box-shadow:{shadow}; backdrop-filter: blur(16px); }}
+    .subcard {{ background:{card2}; border:1px solid {divider}; border-radius:16px; padding:14px 18px; }}
+    .h1 {{ font-weight:700; font-size:1.45rem; margin:0 0 10px 0; letter-spacing:0.02em; }}
+    .section-pill {{ text-transform:uppercase; letter-spacing:0.16em; font-size:0.72rem; color:{accent}; margin-bottom:6px; display:inline-block; }}
     .bubble {{ border-radius:16px; padding:10px 12px; margin:8px 0; line-height:1.45; }}
     .user {{ background:{bubble_me}; }}
     .ai {{ background:{bubble_ai}; }}
-    .divider {{ height:1px; background:{divider}; margin:10px 0; }}
+    .divider {{ height:1px; background:{divider}; margin:14px 0; }}
+    button[kind="primary"] {{ border-radius:999px; border:none; background:linear-gradient(90deg,{accent},#14B8A6); color:#0F172A; font-weight:600; }}
+    button[kind="primary"]:hover {{ opacity:0.9; }}
+    .status-badge {{ padding:2px 10px; border-radius:999px; font-size:0.75rem; font-weight:600; display:inline-block; }}
+    .status-ready {{ background:rgba(74,222,128,0.12); color:#4ADE80; }}
+    .status-processing {{ background:rgba(250,204,21,0.12); color:#FACC15; }}
+    .status-pending {{ background:rgba(37,99,235,0.12); color:{accent}; }}
+    .status-error {{ background:rgba(248,113,113,0.12); color:#F87171; }}
+    .tag-chip {{ padding:2px 12px; border-radius:999px; border:1px solid {divider}; font-size:0.7rem; margin-right:6px; text-transform:uppercase; letter-spacing:0.08em; }}
+    .hero-headline {{ font-size:2.3rem; font-weight:700; margin-bottom:6px; letter-spacing:0.02em; }}
+    .hero-subtext {{ font-size:1rem; color:rgba(245,247,250,0.85); }}
+    .hero-band {{ background:linear-gradient(120deg,rgba(37,99,235,0.5),rgba(13,148,136,0.45)); border-radius:24px; padding:24px 28px; margin-bottom:24px; display:flex; align-items:center; gap:24px; }}
+    [data-testid="stSidebar"] {{
+        min-width:270px;
+        max-width:270px;
+        background:{sidebar_bg};
+        padding:20px 16px 60px;
+        box-shadow: 8px 0 30px rgba(0,0,0,0.25);
+    }}
+    [data-testid="stSidebar"] .stMarkdown p, [data-testid="stSidebar"] label {{ color:{text}; }}
     </style>
     """, unsafe_allow_html=True)
 apply_theme_css(st.session_state["theme"])
@@ -89,6 +114,23 @@ def _api_error_text(resp):
     except Exception:
         pass
     return resp.text
+
+
+def status_badge(status: str) -> str:
+    label = (status or "pending").title()
+    cls = (status or "pending").lower()
+    return f"<span class='status-badge status-{cls}'>{label}</span>"
+
+
+def freshness_badge(updated_at: Optional[int], interval: int) -> str:
+    if not updated_at:
+        return status_badge("pending")
+    age = time.time() - updated_at
+    if age <= interval * 1.2:
+        return status_badge("ready")
+    if age <= interval * 3:
+        return status_badge("processing")
+    return status_badge("error")
 
 
 def render_tool_traces(traces: Optional[List[Dict[str, Any]]]):
@@ -361,6 +403,14 @@ def chat_section(agent: str, header: str, placeholder: str):
     st.markdown('</div>', unsafe_allow_html=True)
 
 st.markdown('<div class="shell">', unsafe_allow_html=True)
+st.markdown("<div class='hero-band'>", unsafe_allow_html=True)
+hero_cols = st.columns([1,3])
+with hero_cols[0]:
+    show_logo(90)
+with hero_cols[1]:
+    st.markdown("<div class='hero-headline'>KenzoAI</div>", unsafe_allow_html=True)
+    st.markdown("<div class='hero-subtext'>Your private multi-agent command center for portfolios, travel, docs, and more — all on-device.</div>", unsafe_allow_html=True)
+st.markdown("</div>", unsafe_allow_html=True)
 
 # ---------- Pages ----------
 if menu == "Home":
@@ -592,19 +642,20 @@ elif menu == "Docs":
             for f in files:
                 try:
                     mime = f.type or ("application/pdf" if f.name.lower().endswith(".pdf") else "text/plain")
-                    r = _request(
-                        "POST",
-                        f"{RAG_BASE}/rag/upload",
-                        files={"file": (f.name, f.getvalue(), mime)},
-                        timeout=180
-                    )
+                    r = _request("POST", f"{RAG_BASE}/rag/upload",
+                                 files={"file": (f.name, f.getvalue(), mime)},
+                                 timeout=180)
                     if r.ok:
                         data = r.json()
-                        st.success(f"Queued {f.name} (doc {data.get('doc_id')})")
+                        st.success(f"Queued {f.name} (job {data.get('job_id')})")
+                        st.toast(f"{f.name} queued for ingestion", icon="📄")
                     else:
-                        st.error(f"Failed {f.name}: {r.text}")
+                        detail = _api_error_text(r)
+                        st.error(f"Failed {f.name}: {detail}")
+                        st.toast(f"{f.name} failed — {detail}", icon="⚠️")
                 except Exception as e:
                     st.error(f"{f.name} → {e}")
+                    st.toast(f"{f.name} → {e}", icon="⚠️")
     with right:
         q = st.text_input("Ask your documents","What are the key action items?")
         if st.button("Search"):
@@ -625,34 +676,26 @@ elif menu == "Docs":
     st.markdown('<div class="card">', unsafe_allow_html=True)
     st.markdown("<div class='h1'>Document Catalog</div>", unsafe_allow_html=True)
     if docs:
-        table_rows = []
         for doc in docs:
+            status = doc.get("status", "pending")
+            cols = st.columns([4, 2, 2, 1])
+            badge = status_badge(status)
+            size = doc.get("size_bytes") or 0
             ts = int(doc.get("uploaded_at") or 0)
             stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else "—"
-            size = doc.get("size_bytes") or 0
-            table_rows.append({
-                "ID": doc.get("id"),
-                "Filename": doc.get("filename"),
-                "Size": f"{size/1024:.1f} KB",
-                "Chunks": doc.get("chunk_count"),
-                "Status": doc.get("status"),
-                "Uploaded": stamp,
-                "Error": doc.get("error") or "",
-            })
-        st.dataframe(pd.DataFrame(table_rows), use_container_width=True, hide_index=True)
-        for doc in docs:
-            cols = st.columns([4, 2, 1])
-            cols[0].markdown(f"**{doc.get('filename')}** — {doc.get('status')}")
-            if doc.get("error"):
-                cols[0].warning(doc.get("error"))
-            cols[1].caption(f"Chunks: {doc.get('chunk_count')}")
-            if cols[2].button("Delete", key=f"doc_del_{doc['id']}"):
+            cols[0].markdown(f"**{doc.get('filename')}**<br>{badge}", unsafe_allow_html=True)
+            cols[1].caption(f"Uploaded {stamp}")
+            cols[2].caption(f"{doc.get('chunk_count',0)} chunks • {size/1024:.1f} KB")
+            if cols[3].button("Delete", key=f"doc_del_{doc['id']}"):
                 try:
                     delete_doc_remote(doc["id"])
                     st.success("Deleted document.")
                 except Exception as e:
                     st.error(e)
                 st.rerun()
+            if doc.get("error"):
+                st.warning(doc.get("error"))
+        st.caption("Tip: statuses update automatically every few seconds. Processing jobs will show the yellow badge.")
     else:
         st.caption("No documents ingested yet.")
     st.markdown('</div>', unsafe_allow_html=True)
@@ -730,8 +773,12 @@ elif menu == "Memory":
                     ts = int(note.get("created_at") or 0)
                     stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else "—"
                     key_label = note.get("key") or agent_key or "general"
-                    with st.expander(f"{stamp} — {key_label}", expanded=False):
+                    cols = st.columns([7, 1])
+                    with cols[0]:
+                        chips = f"<span class='tag-chip'>{key_label.title()}</span>"
+                        st.markdown(f"{chips}<strong>{stamp}</strong>", unsafe_allow_html=True)
                         st.write(note.get("value",""))
+                    with cols[1]:
                         if note_id and st.button("Delete", key=f"mem_del_{label}_{note_id}"):
                             try:
                                 delete_memory_note_remote(note_id)
@@ -739,6 +786,7 @@ elif menu == "Memory":
                             except Exception as e:
                                 st.error(e)
                             st.rerun()
+                    st.divider()
             else:
                 st.info("No notes yet.")
             if label != "All":
@@ -774,17 +822,17 @@ elif menu == "Monitor":
     st.subheader("Data Refreshers")
     caches = fetch_cache_status()
     if caches:
-        cache_rows = []
         for name, meta in caches.items():
             ts = meta.get("updated_at")
+            badge = freshness_badge(ts, meta.get("interval") or 300)
             stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)) if ts else "—"
-            cache_rows.append({
-                "Resource": name.title(),
-                "Last Update": stamp,
-                "Interval (s)": meta.get("interval"),
-                "Error": meta.get("error") or "",
-            })
-        st.dataframe(pd.DataFrame(cache_rows), hide_index=True, use_container_width=True)
+            st.markdown(f"**{name.title()}** {badge}", unsafe_allow_html=True)
+            st.caption(f"Last update: {stamp} • Interval: {meta.get('interval')}s")
+            if meta.get("error"):
+                err_stamp = meta.get("error_at")
+                human = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(err_stamp)) if err_stamp else "recent"
+                st.warning(f"{meta['error']} (since {human})")
+            st.divider()
     else:
         st.caption("No cache status available.")
 
