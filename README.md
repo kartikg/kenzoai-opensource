@@ -157,3 +157,29 @@ AI | Program Management | Research | Innovation
 - All paths (DB, chroma, statements, logos) can be overridden via `KENZO_BASE_DIR` or per-resource env vars (see `kenzo_config.py`).
 - `KENZO_API_BASE_URL` / `KENZO_RAG_BASE_URL` allow pointing the UI at remote servers if you deploy the FastAPI or RAG services elsewhere.
 - Chroma now uses local hash embeddings by default—no external downloads—so uploads stay fast and private.
+- Set `KENZO_API_KEY` to require authenticated access to every FastAPI endpoint. The Streamlit app and scripts read the same variable so no manual tokens are needed locally.
+- Lock down browser origins by setting `KENZO_ALLOWED_ORIGINS` (comma-separated) if you proxy the API/UI elsewhere.
+- Background refreshers for portfolio data and the car digest run automatically; view their freshness in the Monitor tab or via `/status/caches`.
+
+🔐 API Key & Auth
+
+1. Export `KENZO_API_KEY="your-secret"` before starting the servers (add it to your shell profile or a `.env` file sourced by the `start_kenzo` scripts).
+2. Optional: export `KENZO_ALLOWED_ORIGINS="http://localhost:8501,http://127.0.0.1:8501"` to restrict browsers that can call the API.
+3. Any external client must send either `X-KENZO-API-KEY: your-secret` or `Authorization: Bearer your-secret` on every request.
+
+🧠 Memory & Docs
+
+- Conversational summaries and semantic memories are stored automatically per-agent. Inspect, tag, and delete notes from the new **Memory Console** tab.
+- The Docs workspace now keeps a full catalog of ingested files (status, chunk counts, errors). You can delete old documents directly from the UI; uploads are deduplicated via content hashes so re-ingesting the same file is instantaneous.
+
+📊 Background Data Pipelines
+
+- Portfolio metrics are refreshed by a scheduler (default every 5 minutes) so `/portfolio/summary` returns instantly.
+- The Cars digest pulls a local placeholder feed hourly (customize this worker later for real APIs). Manual refresh buttons call the same background service.
+- Monitor → “Data Refreshers” shows last update timestamps and any errors surfaced by the workers.
+
+🧪 Testing
+
+- `tests/test_api_auth.py` verifies API-key enforcement.
+- `tests/test_docs_upload.py` now waits for the asynchronous RAG ingestion job before querying; run it while `rag_server.py` is up.
+- `kenzo_e2e_test.sh` remains the end-to-end shell suite (health checks, streaming, portfolio, cars, travel, RAG).

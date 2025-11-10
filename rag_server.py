@@ -1,77 +1,212 @@
-import os, time, uuid
-from typing import List
-from fastapi import FastAPI, UploadFile, File, Query
+import hashlib
+import os
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Tuple
+
+from fastapi import FastAPI, UploadFile, File, Query, HTTPException
 from pypdf import PdfReader
+
 from numpy_compat import ensure_numpy_aliases
 
 ensure_numpy_aliases()
 
 from sentence_transformers import SentenceTransformer
+
 from chroma_helper import persistent_client
 from kenzo_config import get_rag_data_dir, get_chroma_dir
+from rag_store import (
+    ensure_tables as ensure_rag_tables,
+    register_document,
+    update_document,
+    list_documents,
+    get_document,
+    delete_document as delete_document_record,
+    existing_hashes,
+    register_hashes,
+)
 
-app = FastAPI(title="KenzoAI RAG", version="0.2")
+app = FastAPI(title="KenzoAI RAG", version="0.3")
 
 DATA_DIR = get_rag_data_dir()
-DB_DIR   = get_chroma_dir()
+DB_DIR = get_chroma_dir()
 
 EMB_MODEL_NAME = "all-MiniLM-L6-v2"
 _model = SentenceTransformer(EMB_MODEL_NAME)
 
 client = persistent_client(path=DB_DIR)
 collection = client.get_or_create_collection("kenzo_docs")
+ensure_rag_tables()
 
-def _read_pdf_text(path: str) -> str:
+_executor = ThreadPoolExecutor(max_workers=2)
+_jobs_lock = threading.Lock()
+_jobs: Dict[str, Dict[str, Optional[str]]] = {}
+
+
+@dataclass
+class Chunk:
+    text: str
+    page: int
+    order: int
+    chunk_hash: str
+
+
+def _read_pdf_pages(path: str) -> List[Tuple[int, str]]:
     reader = PdfReader(path)
-    parts = []
-    for p in reader.pages:
+    pages: List[Tuple[int, str]] = []
+    for idx, page in enumerate(reader.pages, start=1):
         try:
-            parts.append(p.extract_text() or "")
-        except:
-            parts.append("")
-    return "\n".join(parts)
+            pages.append((idx, page.extract_text() or ""))
+        except Exception:
+            pages.append((idx, ""))
+    return pages
 
-def _chunk(text: str, size: int = 800, overlap: int = 120) -> List[str]:
+
+def _chunk_text(text: str, page: int, size: int = 800, overlap: int = 120) -> List[Chunk]:
     words = text.split()
-    chunks, i = [], 0
+    if not words:
+        return []
+    chunks: List[Chunk] = []
+    i = 0
+    order = 0
     while i < len(words):
-        chunk = words[i:i+size]
-        chunks.append(" ".join(chunk))
-        i += size - overlap
-        if i <= 0: break
+        piece = " ".join(words[i:i + size]).strip()
+        if piece:
+            digest = hashlib.sha256(piece.encode("utf-8")).hexdigest()
+            chunks.append(Chunk(text=piece, page=page, order=order, chunk_hash=digest))
+            order += 1
+        step = max(1, size - overlap)
+        i += step
     return chunks
+
+
+def _chunk_document(path: str, mime: str) -> List[Chunk]:
+    ext = os.path.splitext(path)[1].lower()
+    chunks: List[Chunk] = []
+    if ext == ".pdf" or mime == "application/pdf":
+        for page, text in _read_pdf_pages(path):
+            chunks.extend(_chunk_text(text, page=page))
+    else:
+        with open(path, "rb") as f:
+            text = f.read().decode("utf-8", errors="ignore")
+        chunks.extend(_chunk_text(text, page=1))
+    return [chunk for chunk in chunks if chunk.text.strip()]
+
+
+def _record_job(job_id: str, doc_id: str, status: str, error: Optional[str] = None):
+    with _jobs_lock:
+        _jobs[job_id] = {"job_id": job_id, "doc_id": doc_id, "status": status, "error": error}
+
+
+def _process_document(job_id: str, doc_id: str, stored_path: str, filename: str, mime: str):
+    _record_job(job_id, doc_id, "processing")
+    update_document(doc_id, status="processing", error=None)
+    try:
+        chunks = _chunk_document(stored_path, mime)
+        if not chunks:
+            raise ValueError("No text extracted")
+        hashes = [chunk.chunk_hash for chunk in chunks]
+        existing = existing_hashes(hashes)
+        filtered = [chunk for chunk in chunks if chunk.chunk_hash not in existing]
+        if not filtered:
+            update_document(doc_id, status="ready", chunk_count=0, error=None)
+            _record_job(job_id, doc_id, "completed")
+            return
+        texts = [chunk.text for chunk in filtered]
+        embeddings = _model.encode(texts, batch_size=32, normalize_embeddings=True).tolist()
+        ids = [str(uuid.uuid4()) for _ in filtered]
+        metadatas = [
+            {
+                "doc_id": doc_id,
+                "source": filename,
+                "page": chunk.page,
+                "chunk_order": chunk.order,
+                "chunk_hash": chunk.chunk_hash,
+            }
+            for chunk in filtered
+        ]
+        collection.add(ids=ids, documents=texts, metadatas=metadatas, embeddings=embeddings)
+        register_hashes(doc_id, [chunk.chunk_hash for chunk in filtered])
+        update_document(doc_id, status="ready", chunk_count=len(filtered), error=None)
+        _record_job(job_id, doc_id, "completed")
+    except Exception as exc:
+        update_document(doc_id, status="error", error=str(exc))
+        _record_job(job_id, doc_id, "error", error=str(exc))
+
 
 @app.get("/rag/health")
 def health():
-    return {"status":"ok","time":int(time.time()), "embeddings": EMB_MODEL_NAME}
+    return {"status": "ok", "time": int(time.time()), "embeddings": EMB_MODEL_NAME}
+
 
 @app.post("/rag/upload")
 async def rag_upload(file: UploadFile = File(...)):
-    fname = f"{int(time.time())}_{file.filename}"
-    path = os.path.join(DATA_DIR, fname)
-    content = await file.read()
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Empty file upload")
+    fname = file.filename or f"upload_{int(time.time())}"
+    stored_name = f"{int(time.time())}_{uuid.uuid4().hex}_{fname}"
+    path = os.path.join(DATA_DIR, stored_name)
     with open(path, "wb") as f:
-        f.write(content)
+        f.write(raw)
+    doc_id = register_document(fname, path, len(raw))
+    job_id = str(uuid.uuid4())
+    _record_job(job_id, doc_id, "queued")
+    _executor.submit(_process_document, job_id, doc_id, path, fname, file.content_type or "text/plain")
+    return {"ok": True, "doc_id": doc_id, "job_id": job_id, "status": "processing"}
 
-    if fname.lower().endswith(".pdf"):
-        text = _read_pdf_text(path)
-    else:
-        text = content.decode("utf-8", errors="ignore")
 
-    text = text.strip()
-    if not text:
-        return {"ok": False, "error": "No text extracted"}
+@app.get("/rag/jobs/{job_id}")
+def rag_job(job_id: str):
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return {"job": job}
 
-    chunks = _chunk(text)
-    embeddings = _model.encode(chunks, batch_size=32, normalize_embeddings=True).tolist()
-    ids = [str(uuid.uuid4()) for _ in chunks]
-    collection.add(ids=ids, documents=chunks, metadatas=[{"source": fname}] * len(chunks), embeddings=embeddings)
-    return {"ok": True, "stored": path, "chunks": len(chunks)}
+
+@app.get("/rag/documents")
+def rag_documents():
+    return {"documents": list_documents()}
+
+
+@app.delete("/rag/documents/{doc_id}")
+def rag_delete(doc_id: str):
+    doc = get_document(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+    try:
+        collection.delete(where={"doc_id": doc_id})
+    except Exception:
+        pass
+    delete_document_record(doc_id)
+    return {"ok": True}
+
 
 @app.get("/rag/query")
 def rag_query(q: str = Query(...), k: int = 5):
-    q_emb = _model.encode([q], normalize_embeddings=True).tolist()[0]
+    query = q.strip()
+    if not query:
+        raise HTTPException(status_code=400, detail="Query cannot be empty")
+    q_emb = _model.encode([query], normalize_embeddings=True).tolist()[0]
     res = collection.query(query_embeddings=[q_emb], n_results=max(1, min(k, 10)))
     docs = res.get("documents", [[]])[0]
     metas = res.get("metadatas", [[]])[0]
-    return {"matches": [{"text": d, "meta": m} for d, m in zip(docs, metas)]}
+    matches = []
+    for doc, meta in zip(docs, metas):
+        if not doc:
+            continue
+        meta = meta or {}
+        matches.append({
+            "text": doc,
+            "meta": {
+                "doc_id": meta.get("doc_id"),
+                "source": meta.get("source"),
+                "page": meta.get("page"),
+                "chunk_order": meta.get("chunk_order"),
+            }
+        })
+    return {"matches": matches}

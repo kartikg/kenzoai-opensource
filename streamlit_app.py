@@ -1,20 +1,23 @@
-import os, time, math, subprocess
+import os, time, math, subprocess, json
 from pathlib import Path
 import requests
 import pandas as pd
 import streamlit as st
-from typing import Optional, List
+from typing import Optional, List, Dict, Any
 
 from kenzo_config import (
     get_logo_dir,
     get_api_base_url,
     get_rag_base_url,
+    get_api_key,
 )
 
 st.set_page_config(page_title="Kenzo AI", page_icon="🤖", layout="wide")
 API_BASE = get_api_base_url().rstrip("/")
 RAG_BASE = get_rag_base_url().rstrip("/")
 AGENTS = ["Home","Investment","Travel","Docs","LinkedIn","Cars"]
+MEMORY_FILTERS = [("All", None), ("General", "general")] + [(agent, agent) for agent in AGENTS]
+API_TOKEN = get_api_key()
 ROOT_DIR = Path(__file__).resolve().parent
 
 def _init_state():
@@ -66,6 +69,51 @@ DARK_LOGO  = os.path.join(LOGO_DIR, "darklogo.png")
 def show_logo(width=120):
     path = DARK_LOGO if st.session_state["theme"] == "dark" else LIGHT_LOGO
     if os.path.exists(path): st.image(path, width=width)
+
+
+def _request(method: str, url: str, **kwargs):
+    headers = kwargs.pop("headers", {})
+    if url.startswith(API_BASE) and API_TOKEN:
+        headers = {**headers, "X-KENZO-API-KEY": API_TOKEN}
+    return requests.request(method, url, headers=headers, **kwargs)
+
+
+def _api_error_text(resp):
+    try:
+        data = resp.json()
+        if isinstance(data, dict):
+            detail = data.get("detail")
+            if isinstance(detail, str):
+                return detail
+            return json.dumps(data)
+    except Exception:
+        pass
+    return resp.text
+
+
+def render_tool_traces(traces: Optional[List[Dict[str, Any]]]):
+    if not traces:
+        return
+    with st.container():
+        st.caption("Tool traces")
+        for trace in traces:
+            title = trace.get("title") or trace.get("name") or "Tool"
+            duration = trace.get("duration_ms")
+            meta = trace.get("meta") or {}
+            bits = []
+            if duration is not None:
+                bits.append(f"{duration} ms")
+            if meta.get("matches") is not None:
+                bits.append(f"{meta['matches']} matches")
+            if meta.get("k") is not None:
+                bits.append(f"k={meta['k']}")
+            summary = " · ".join(bits) if bits else ""
+            st.caption(f"🔧 {title}{f' ({summary})' if summary else ''}")
+            snippet = (trace.get("content") or "").strip()
+            if snippet:
+                if len(snippet) > 320:
+                    snippet = snippet[:320].rstrip() + "..."
+                st.write(snippet)
 
 
 def _run_test_command(key: str, cmd: list[str], timeout: int = 300, env: Optional[dict] = None):
@@ -120,12 +168,13 @@ with st.sidebar:
     st.markdown("---")
     menu = st.radio(
         "Workspace",
-        ["Home","Investment","Statement Upload","Travel","Docs","LinkedIn","Cars","Monitor"],
+        ["Home","Investment","Statement Upload","Travel","Docs","LinkedIn","Cars","Memory","Monitor"],
         index=0
     )
-    if st.button("➕ New chat"):
+    new_chat_disabled = menu not in AGENTS
+    if st.button("➕ New chat", disabled=new_chat_disabled):
         try:
-            r = requests.post(f"{API_BASE}/history/conversations", params={"agent": menu}, timeout=10)
+            r = _request("POST", f"{API_BASE}/history/conversations", params={"agent": menu}, timeout=10)
             if r.ok:
                 chat_id = r.json().get("id")
                 st.session_state["chat_ids"][menu] = chat_id
@@ -140,7 +189,7 @@ def ensure_chat_id(agent: str):
     cid = st.session_state["chat_ids"].get(agent)
     if cid: return cid
     try:
-        r = requests.post(f"{API_BASE}/history/conversations", params={"agent": agent}, timeout=10)
+        r = _request("POST", f"{API_BASE}/history/conversations", params={"agent": agent}, timeout=10)
         if r.ok:
             cid = r.json().get("id")
             st.session_state["chat_ids"][agent] = cid
@@ -151,14 +200,14 @@ def ensure_chat_id(agent: str):
 
 def load_messages(chat_id: int):
     try:
-        r = requests.get(f"{API_BASE}/history/messages", params={"chat_id": chat_id}, timeout=10)
+        r = _request("GET", f"{API_BASE}/history/messages", params={"chat_id": chat_id}, timeout=10)
         return r.json() if r.ok else []
     except:
         return []
 
 def fetch_suggest(agent: str, chat_id: int):
     try:
-        r = requests.get(f"{API_BASE}/suggest", params={"agent": agent, "chat_id": chat_id, "n": 3}, timeout=20)
+        r = _request("GET", f"{API_BASE}/suggest", params={"agent": agent, "chat_id": chat_id, "n": 3}, timeout=20)
         if r.ok:
             data = r.json()
             return data.get("suggest") or data.get("suggestions") or []
@@ -169,7 +218,7 @@ def fetch_suggest(agent: str, chat_id: int):
 
 def fetch_accounts() -> List[str]:
     try:
-        resp = requests.get(f"{API_BASE}/investment/accounts", timeout=10)
+        resp = _request("GET", f"{API_BASE}/investment/accounts", timeout=10)
         if resp.ok:
             accounts = resp.json().get("accounts", [])
             accounts = [a for a in accounts if a]
@@ -182,6 +231,51 @@ def fetch_accounts() -> List[str]:
         pass
     return ["Investment", "Retirement"]
 
+def fetch_memory_notes(agent: Optional[str] = None, limit: int = 40) -> List[Dict[str, Any]]:
+    params = {"limit": limit}
+    if agent:
+        params["agent"] = agent
+    try:
+        resp = _request("GET", f"{API_BASE}/memory", params=params, timeout=10)
+        if resp.ok:
+            return resp.json().get("memory", [])
+    except Exception:
+        pass
+    return []
+
+def add_memory_note_remote(text: str, agent: Optional[str]):
+    params = {"text": text}
+    if agent:
+        params["agent"] = agent
+    resp = _request("POST", f"{API_BASE}/memory/upsert", params=params, timeout=10)
+    resp.raise_for_status()
+
+def delete_memory_note_remote(note_id: int):
+    resp = _request("DELETE", f"{API_BASE}/memory/{note_id}", timeout=10)
+    resp.raise_for_status()
+
+def fetch_docs_index() -> List[Dict[str, Any]]:
+    try:
+        resp = _request("GET", f"{RAG_BASE}/rag/documents", timeout=15)
+        if resp.ok:
+            return resp.json().get("documents", [])
+    except Exception:
+        pass
+    return []
+
+def delete_doc_remote(doc_id: str):
+    resp = _request("DELETE", f"{RAG_BASE}/rag/documents/{doc_id}", timeout=30)
+    resp.raise_for_status()
+
+def fetch_cache_status() -> Dict[str, Dict[str, Any]]:
+    try:
+        resp = _request("GET", f"{API_BASE}/status/caches", timeout=10)
+        if resp.ok:
+            return resp.json().get("caches", {})
+    except Exception:
+        pass
+    return {}
+
 def send_prompt_stream(agent: str, chat_id: int, prompt: str):
     st.session_state["metrics"][agent]["sent_tokens"] += approx_tokens(prompt)
     st.session_state["metrics"][agent]["messages"] += 1
@@ -191,9 +285,13 @@ def send_prompt_stream(agent: str, chat_id: int, prompt: str):
         ph = st.empty()
         acc = []
         try:
-            r = requests.post(f"{API_BASE}/chat_stream",
-                              json={"prompt": prompt, "chat_id": chat_id, "agent": agent},
-                              stream=True, timeout=None)
+            r = _request(
+                "POST",
+                f"{API_BASE}/chat_stream",
+                json={"prompt": prompt, "chat_id": chat_id, "agent": agent},
+                stream=True,
+                timeout=None,
+            )
             r.raise_for_status()
             for line in r.iter_lines(decode_unicode=True):
                 if not line: continue
@@ -217,6 +315,10 @@ def chat_section(agent: str, header: str, placeholder: str):
         avatar = "🤖" if m["role"] == "assistant" else "🧑"
         with st.chat_message(m["role"], avatar=avatar):
             st.markdown(f"<div class='bubble {css}'>{m['content']}</div>", unsafe_allow_html=True)
+            if m["role"] == "assistant":
+                meta = m.get("metadata") or {}
+                traces = meta.get("tool_traces") if isinstance(meta, dict) else None
+                render_tool_traces(traces)
 
     suggests = fetch_suggest(agent, chat_id)
     if suggests:
@@ -234,10 +336,12 @@ def chat_section(agent: str, header: str, placeholder: str):
         if st.session_state["stream_mode_global"]:
             send_prompt_stream(agent, chat_id, user_prompt)
         else:
-            r = requests.post(f"{API_BASE}/chat", json={"prompt": user_prompt, "chat_id": chat_id, "agent": agent}, timeout=240)
-            ans = (r.json() if r.ok else {"answer": r.text}).get("answer","")
+            r = _request("POST", f"{API_BASE}/chat", json={"prompt": user_prompt, "chat_id": chat_id, "agent": agent}, timeout=240)
+            payload = r.json() if r.ok else {"answer": r.text}
+            ans = payload.get("answer","")
             with st.chat_message("assistant", avatar="🤖"):
                 st.markdown(f"<div class='bubble ai'>{ans}</div>", unsafe_allow_html=True)
+                render_tool_traces(payload.get("tool_traces"))
             st.session_state["metrics"][agent]["sent_tokens"] += approx_tokens(user_prompt)
             st.session_state["metrics"][agent]["recv_tokens"] += approx_tokens(ans)
             st.session_state["metrics"][agent]["messages"] += 1
@@ -250,7 +354,7 @@ def chat_section(agent: str, header: str, placeholder: str):
             if st.session_state["stream_mode_global"]:
                 send_prompt_stream(agent, chat_id, q)
             else:
-                r = requests.post(f"{API_BASE}/chat", json={"prompt": q, "chat_id": chat_id, "agent": agent}, timeout=240)
+                r = _request("POST", f"{API_BASE}/chat", json={"prompt": q, "chat_id": chat_id, "agent": agent}, timeout=240)
                 ans = (r.json() if r.ok else {"answer": r.text}).get("answer","")
                 with st.chat_message("assistant", avatar="🤖"):
                     st.markdown(f"<div class='bubble ai'>{ans}</div>", unsafe_allow_html=True)
@@ -271,8 +375,15 @@ elif menu == "Investment":
         default_acct = accounts[0]
     portfolio_acct = st.selectbox("Account", accounts, index=accounts.index(default_acct))
     st.session_state["portfolio_account"] = portfolio_acct
+    if st.button("Refresh portfolio now", key="refresh_portfolio_btn"):
+        try:
+            _request("POST", f"{API_BASE}/portfolio/refresh", timeout=60)
+            st.success("Portfolio refreshed.")
+            st.rerun()
+        except Exception as e:
+            st.error(f"Refresh failed: {e}")
     try:
-        r = requests.get(f"{API_BASE}/portfolio/summary", timeout=20)
+        r = _request("GET", f"{API_BASE}/portfolio/summary", timeout=20)
         data = r.json() if r.ok else {"overall": {}, "accounts": {}}
         overall = data.get("overall", {})
         value = overall.get("portfolio_value") or 0
@@ -348,11 +459,13 @@ elif menu == "Statement Upload":
     st.session_state["portfolio_account"] = upload_account
     files = st.file_uploader("Upload statements", type=["csv","pdf"], accept_multiple_files=True)
     if st.button("Upload Files", disabled=not files):
+        refreshed = False
         for f in files:
             mime = f.type or ("application/pdf" if f.name.lower().endswith(".pdf") else "text/csv")
             with st.status(f"Uploading {f.name}…", expanded=True) as status:
                 try:
-                    resp = requests.post(
+                    resp = _request(
+                        "POST",
                         f"{API_BASE}/investment/statements/upload",
                         params={"account_type": upload_account},
                         files={"file": (f.name, f.getvalue(), mime)},
@@ -360,15 +473,24 @@ elif menu == "Statement Upload":
                     )
                     if resp.ok:
                         status.update(label=f"{f.name} uploaded", state="complete")
+                        refreshed = True
+                        st.toast(f"Uploaded {f.name}", icon="✅")
                     else:
-                        status.update(label=f"Failed {f.name}: {resp.text}", state="error")
+                        detail = _api_error_text(resp)
+                        status.update(label=f"Failed {f.name}: {detail}", state="error")
+                        st.toast(f"{f.name} failed — {detail}", icon="⚠️")
                 except Exception as e:
                     status.update(label=f"{f.name} → {e}", state="error")
+        if refreshed:
+            try:
+                _request("POST", f"{API_BASE}/portfolio/refresh", timeout=60)
+            except Exception as e:
+                st.warning(f"Portfolio refresh failed: {e}")
         st.rerun()
 
     def _load_statements():
         try:
-            resp = requests.get(f"{API_BASE}/investment/statements", timeout=20)
+            resp = _request("GET", f"{API_BASE}/investment/statements", timeout=20)
             if resp.ok:
                 return resp.json().get("statements", [])
             st.error(f"Failed to fetch statements: {resp.text}")
@@ -406,7 +528,8 @@ elif menu == "Statement Upload":
             )
             if new_acct != acct:
                 try:
-                    resp = requests.post(
+                    resp = _request(
+                        "POST",
                         f"{API_BASE}/investment/statements/{row['id']}/account",
                         params={"account_type": new_acct},
                         timeout=20
@@ -421,7 +544,7 @@ elif menu == "Statement Upload":
             cols[2].write(human)
             if cols[3].button("Delete", key=f"del_stmt_{row['id']}"):
                 try:
-                    resp = requests.delete(f"{API_BASE}/investment/statements/{row['id']}", timeout=30)
+                    resp = _request("DELETE", f"{API_BASE}/investment/statements/{row['id']}", timeout=30)
                     if resp.ok:
                         st.success(f"Deleted {row.get('filename')}")
                     else:
@@ -444,7 +567,8 @@ elif menu == "Travel":
     pax    = st.number_input("Passengers",1,10,1,1)
     if st.button("Search Flights"):
         try:
-            r = requests.get(
+            r = _request(
+                "GET",
                 f"{API_BASE}/travel/flights",
                 params={"origin":origin,"dest":dest,"depart":depart,"return_date":ret or None,"pax":pax},
                 timeout=20
@@ -468,19 +592,24 @@ elif menu == "Docs":
             for f in files:
                 try:
                     mime = f.type or ("application/pdf" if f.name.lower().endswith(".pdf") else "text/plain")
-                    r = requests.post(
+                    r = _request(
+                        "POST",
                         f"{RAG_BASE}/rag/upload",
                         files={"file": (f.name, f.getvalue(), mime)},
                         timeout=180
                     )
-                    st.success(f"Uploaded: {f.name}") if r.ok else st.error(f"Failed {f.name}: {r.text}")
+                    if r.ok:
+                        data = r.json()
+                        st.success(f"Queued {f.name} (doc {data.get('doc_id')})")
+                    else:
+                        st.error(f"Failed {f.name}: {r.text}")
                 except Exception as e:
                     st.error(f"{f.name} → {e}")
     with right:
         q = st.text_input("Ask your documents","What are the key action items?")
         if st.button("Search"):
             try:
-                r = requests.get(f"{RAG_BASE}/rag/query", params={"q": q, "k": 5}, timeout=30)
+                r = _request("GET", f"{RAG_BASE}/rag/query", params={"q": q, "k": 5}, timeout=30)
                 if r.ok:
                     hits = r.json().get("matches", [])
                     for h in hits:
@@ -491,6 +620,41 @@ elif menu == "Docs":
                     st.error(r.text)
             except Exception as e:
                 st.error(e)
+    st.markdown('</div>', unsafe_allow_html=True)
+    docs = fetch_docs_index()
+    st.markdown('<div class="card">', unsafe_allow_html=True)
+    st.markdown("<div class='h1'>Document Catalog</div>", unsafe_allow_html=True)
+    if docs:
+        table_rows = []
+        for doc in docs:
+            ts = int(doc.get("uploaded_at") or 0)
+            stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else "—"
+            size = doc.get("size_bytes") or 0
+            table_rows.append({
+                "ID": doc.get("id"),
+                "Filename": doc.get("filename"),
+                "Size": f"{size/1024:.1f} KB",
+                "Chunks": doc.get("chunk_count"),
+                "Status": doc.get("status"),
+                "Uploaded": stamp,
+                "Error": doc.get("error") or "",
+            })
+        st.dataframe(pd.DataFrame(table_rows), use_container_width=True, hide_index=True)
+        for doc in docs:
+            cols = st.columns([4, 2, 1])
+            cols[0].markdown(f"**{doc.get('filename')}** — {doc.get('status')}")
+            if doc.get("error"):
+                cols[0].warning(doc.get("error"))
+            cols[1].caption(f"Chunks: {doc.get('chunk_count')}")
+            if cols[2].button("Delete", key=f"doc_del_{doc['id']}"):
+                try:
+                    delete_doc_remote(doc["id"])
+                    st.success("Deleted document.")
+                except Exception as e:
+                    st.error(e)
+                st.rerun()
+    else:
+        st.caption("No documents ingested yet.")
     st.markdown('</div>', unsafe_allow_html=True)
     chat_section("Docs", "Docs RAG Agent", "Ask about your uploaded PDFs…")
 
@@ -505,7 +669,7 @@ elif menu == "LinkedIn":
     if st.button("Generate Posts", key="li_generate"):
         try:
             payload = {"topic":topic,"audience":audience,"tone":tone,"length":length,"count":int(count)}
-            r = requests.post(f"{API_BASE}/linkedin/generate", json=payload, timeout=60)
+            r = _request("POST", f"{API_BASE}/linkedin/generate", json=payload, timeout=60)
             if r.ok:
                 st.session_state["li_posts"] = r.json().get("posts", [])
                 if not st.session_state["li_posts"]:
@@ -526,7 +690,7 @@ elif menu == "Cars":
     st.markdown("<div class='h1'>Car Research Digest</div>", unsafe_allow_html=True)
     def _latest():
         try:
-            r = requests.get(f"{API_BASE}/cars/digest", timeout=10)
+            r = _request("GET", f"{API_BASE}/cars/digest", timeout=10)
             return r.json() if r.ok else {"overview":"", "items":[], "ts":0}
         except:
             return {"overview":"", "items":[], "ts":0}
@@ -536,7 +700,7 @@ elif menu == "Cars":
     c1,c2 = st.columns(2)
     with c1:
         if st.button("Refresh Digest Now"):
-            r = requests.post(f"{API_BASE}/cars/refresh", timeout=180)
+            r = _request("POST", f"{API_BASE}/cars/refresh", timeout=180)
             st.success("Digest refreshed.") if r.ok else st.error(r.text)
             digest = _latest()
     with c2:
@@ -552,21 +716,77 @@ elif menu == "Cars":
     st.markdown('</div>', unsafe_allow_html=True)
     chat_section("Cars", "Cars Agent", "New models, reviews, specs…")
 
+elif menu == "Memory":
+    st.markdown('<div class="card">', unsafe_allow_html=True)
+    st.markdown("<div class='h1'>Memory Console</div>", unsafe_allow_html=True)
+    tabs = st.tabs([label for label, _ in MEMORY_FILTERS])
+    for (label, agent_key), tab in zip(MEMORY_FILTERS, tabs):
+        with tab:
+            st.caption(f"Notes for {label}")
+            notes = fetch_memory_notes(agent_key)
+            if notes:
+                for note in notes:
+                    note_id = note.get("id")
+                    ts = int(note.get("created_at") or 0)
+                    stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else "—"
+                    key_label = note.get("key") or agent_key or "general"
+                    with st.expander(f"{stamp} — {key_label}", expanded=False):
+                        st.write(note.get("value",""))
+                        if note_id and st.button("Delete", key=f"mem_del_{label}_{note_id}"):
+                            try:
+                                delete_memory_note_remote(note_id)
+                                st.success("Deleted note.")
+                            except Exception as e:
+                                st.error(e)
+                            st.rerun()
+            else:
+                st.info("No notes yet.")
+            if label != "All":
+                st.markdown("**Add note**")
+                new_note = st.text_area("Details", key=f"mem_new_{label}")
+                btn_label = f"Save ({label})"
+                if st.button(btn_label, key=f"mem_save_{label}", disabled=not new_note.strip()):
+                    try:
+                        add_memory_note_remote(new_note, agent_key or "general")
+                        st.success("Saved note.")
+                    except Exception as e:
+                        st.error(e)
+                    st.rerun()
+    st.markdown('</div>', unsafe_allow_html=True)
+
 elif menu == "Monitor":
     st.markdown('<div class="card">', unsafe_allow_html=True)
     st.markdown("<div class='h1'>Health & Status</div>", unsafe_allow_html=True)
     a,b,c = st.columns(3)
-    try: core_ok = requests.get(f"{API_BASE}/health", timeout=4).ok
+    try: core_ok = _request("GET", f"{API_BASE}/health", timeout=4).ok
     except: core_ok = False
-    try: rag_ok = requests.get(f"{RAG_BASE}/rag/health", timeout=4).ok
+    try: rag_ok = _request("GET", f"{RAG_BASE}/rag/health", timeout=4).ok
     except: rag_ok = False
     try:
-        tags = requests.get("http://127.0.0.1:11434/api/tags", timeout=4)
+        tags = _request("GET", "http://127.0.0.1:11434/api/tags", timeout=4)
         ollama_ok = tags.ok and bool(tags.json().get("models",[]))
     except: ollama_ok = False
     a.metric("Core API", "OK" if core_ok else "DOWN")
     b.metric("RAG", "OK" if rag_ok else "DOWN")
     c.metric("Ollama", "OK" if ollama_ok else "None")
+
+    st.markdown("---")
+    st.subheader("Data Refreshers")
+    caches = fetch_cache_status()
+    if caches:
+        cache_rows = []
+        for name, meta in caches.items():
+            ts = meta.get("updated_at")
+            stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)) if ts else "—"
+            cache_rows.append({
+                "Resource": name.title(),
+                "Last Update": stamp,
+                "Interval (s)": meta.get("interval"),
+                "Error": meta.get("error") or "",
+            })
+        st.dataframe(pd.DataFrame(cache_rows), hide_index=True, use_container_width=True)
+    else:
+        st.caption("No cache status available.")
 
     st.markdown("---")
     st.subheader("Smoke & E2E Tests")

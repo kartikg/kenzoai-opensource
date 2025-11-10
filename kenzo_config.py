@@ -1,6 +1,7 @@
 """Shared configuration helpers for KenzoAI services."""
 import os
 from functools import lru_cache
+from typing import List, Optional
 
 _DEFAULT_BASE_DIR = os.path.join(os.path.expanduser("~"), "Documents", "KenzoAI")
 
@@ -49,3 +50,18 @@ def get_api_base_url() -> str:
 
 def get_rag_base_url() -> str:
     return os.getenv("KENZO_RAG_BASE_URL", "http://127.0.0.1:8010")
+
+
+def get_api_key() -> Optional[str]:
+    key = os.getenv("KENZO_API_KEY")
+    if key:
+        return key.strip()
+    return None
+
+
+def get_allowed_origins() -> List[str]:
+    raw = os.getenv("KENZO_ALLOWED_ORIGINS", "")
+    values = [part.strip() for part in raw.split(",") if part.strip()]
+    if not values:
+        return ["http://127.0.0.1:8501", "http://localhost:8501"]
+    return values
