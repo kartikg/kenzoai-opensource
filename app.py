@@ -297,6 +297,12 @@ def chat_stream(in_: ChatIn):
 def portfolio_summary():
     return get_portfolio_summary_cached()
 
+@app.get("/portfolio/alerts", dependencies=[Depends(require_api_key)])
+def portfolio_alerts():
+    data = get_portfolio_summary_cached()
+    alerts = data.get("alerts") or {}
+    return {"alerts": alerts}
+
 @app.post("/portfolio/refresh", dependencies=[Depends(require_api_key)])
 def portfolio_refresh():
     data = trigger_portfolio_refresh_now()
@@ -349,44 +355,64 @@ def update_statement_account_api(statement_id: int, account_type: str = Query(..
     return {"ok": True, "account_type": account_type}
 
 # ---------- LinkedIn (robust; accepts mixed types) ----------
-@app.post("/linkedin/generate", dependencies=[Depends(require_api_key)])
-def linkedin_generate(payload: Dict[str, Any] = Body(...)):
-    topic    = (str(payload.get("topic") or "")).strip() or "AI for EPMs"
+@app.post("/content/generate", dependencies=[Depends(require_api_key)])
+def content_generate(payload: Dict[str, Any] = Body(...)):
+    template = (payload.get("template") or "LinkedIn Post").strip()
+    topic    = (str(payload.get("topic") or payload.get("subject") or "")).strip() or "AI for EPMs"
     audience = (str(payload.get("audience") or "")).strip() or "TPMs and Engineering leaders"
     tone     = (str(payload.get("tone") or "practical")).strip().lower()
     length   = (str(payload.get("length") or "Medium")).strip()
 
-    raw_count = payload.get("count", 2)
+    raw_count = payload.get("count", 1)
     try:
         count = int(raw_count)
     except Exception:
-        count = 2
+        count = 1
     count = max(1, min(10, count))
 
+    templates = {
+        "LinkedIn Post": [
+            "Hook → insight",
+            "3 bullets with learnings",
+            "Metric or proof point",
+            "CTA for community"
+        ],
+        "Weekly Recap Email": [
+            "Highlights from the week",
+            "Risks/blockers",
+            "Next week focus",
+            "Needs / asks"
+        ],
+        "Standup Update": [
+            "Yesterday",
+            "Today",
+            "Risks / help needed"
+        ]
+    }
+    structure = templates.get(template, templates["LinkedIn Post"])
     openings = {
-        "practical": "Here’s a playbook I use in the real world:",
-        "authoritative": "This is the approach that consistently works:",
-        "thoughtful": "A perspective that has helped my teams:",
-        "storytelling": "Quick story from last quarter:"
+        "practical": "Here’s what I built and learned:",
+        "authoritative": "This is the approach I recommend:",
+        "thoughtful": "A perspective that stood out:",
+        "storytelling": "Quick story from this sprint:"
     }
     open_line = openings.get(tone, openings["practical"])
 
-    posts = []
+    drafts = []
     for _ in range(count):
-        posts.append(
-f"""{topic} — for {audience}
+        body = "\n".join([f"• {line}" for line in structure])
+        drafts.append(
+f"""{template}: {topic}
+
+Audience: {audience}
+Tone: {tone.title()} | Length: {length}
 
 {open_line}
-• Problem → Context → Outcome
-• 3 tactics that scale beyond a single team
-• One metric to show impact
-• A trap to avoid
+{body}
 
-CTA: What’s your experience?
-
-#AI #TPM #ProgramManagement #KenzoAI"""
+Close with: Next steps & invite feedback."""
         )
-    return {"ok": True, "posts": posts}
+    return {"ok": True, "drafts": drafts}
 
 @app.get("/cars/digest", dependencies=[Depends(require_api_key)])
 def cars_digest():

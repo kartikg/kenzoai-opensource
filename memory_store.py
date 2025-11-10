@@ -6,6 +6,7 @@ from kenzo_config import get_db_path
 
 DB_PATH = get_db_path()
 _DEFAULT_MEMORY_LIMIT = 40
+_SUMMARY_LIMIT = 200
 
 
 def _connect() -> sqlite3.Connection:
@@ -169,13 +170,16 @@ def add_memory_note(agent: Optional[str], text: str, semantic_id: Optional[str] 
         cur.execute("INSERT INTO memory(key, value, created_at, semantic_id) VALUES(?,?,?,?)",
                     (key, text, ts, semantic_id))
         note_id = cur.lastrowid
-        cur.execute("SELECT id, semantic_id FROM memory WHERE key=? ORDER BY created_at DESC, id DESC", (key,))
+        cur.execute("SELECT id, value, created_at, semantic_id FROM memory WHERE key=? ORDER BY created_at DESC, id DESC", (key,))
         rows = cur.fetchall()
         if len(rows) > limit:
             surplus = rows[limit:]
-            evicted_ids = surplus
-            evict_ids = [(row[0],) for row in surplus]
-            cur.executemany("DELETE FROM memory WHERE id=?", evict_ids)
+            summary_text = _summarize_notes([row[1] for row in surplus if row[1]])
+            evicted_ids = [(row[0], row[3]) for row in surplus]
+            cur.executemany("DELETE FROM memory WHERE id=?", [(row[0],) for row in surplus])
+            if summary_text:
+                cur.execute("INSERT INTO memory(key, value, created_at, semantic_id) VALUES(?,?,?,?)",
+                            (key, f"Summary ({time.strftime('%Y-%m-%d')}): {summary_text}", ts, None))
         con.commit()
     return {
         "id": note_id,
@@ -185,6 +189,15 @@ def add_memory_note(agent: Optional[str], text: str, semantic_id: Optional[str] 
         "semantic_id": semantic_id,
         "evicted": [sid for _, sid in evicted_ids if sid]
     }
+
+
+def _summarize_notes(chunks: List[str]) -> Optional[str]:
+    chunks = [c.strip() for c in chunks if c and c.strip()]
+    if not chunks:
+        return None
+    if len(chunks) <= 3:
+        return " | ".join(chunks)
+    return " | ".join(chunks[:3]) + f" (+{len(chunks)-3} more)"
 
 def delete_memory_note(note_id: int) -> Optional[str]:
     with _connect() as con:

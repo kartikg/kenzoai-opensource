@@ -42,6 +42,7 @@ def _aggregate_overall(accounts_payload: Dict[str, Dict[str, Any]]) -> Dict[str,
 
 def _build_portfolio_payload() -> Dict[str, Any]:
     accounts_payload: Dict[str, Dict[str, Any]] = {}
+    alerts: Dict[str, List[str]] = {"risk": [], "opportunity": []}
     for acct in list_account_types():
         snap = portfolio_snapshot(acct)
         if not snap:
@@ -61,8 +62,26 @@ def _build_portfolio_payload() -> Dict[str, Any]:
             for p in snap["positions"]
         ]
         accounts_payload[acct] = {"summary": snap["summary"], "positions": positions}
+        for pos in positions:
+            gain_pct = pos.get("unrealized_gain_pct")
+            symbol = pos.get("symbol")
+            if gain_pct is None or symbol is None:
+                continue
+            if gain_pct <= -5:
+                alerts["risk"].append(f"{symbol}: down {gain_pct:.1f}%")
+            if gain_pct >= 5:
+                alerts["opportunity"].append(f"{symbol}: up {gain_pct:.1f}%")
     overall = _aggregate_overall(accounts_payload)
-    return {"overall": overall, "accounts": accounts_payload}
+    digest = {
+        "summary": [
+            f"Total value ${overall['portfolio_value']:,.0f}",
+            f"Unrealized gain {overall['unrealized_gain_pct'] or 0:.2f}%",
+            f"Holdings {overall['holdings']}",
+        ],
+        "risk": alerts["risk"][:5],
+        "opportunity": alerts["opportunity"][:5],
+    }
+    return {"overall": overall, "accounts": accounts_payload, "alerts": digest}
 
 
 def _refresh_portfolio(raise_errors: bool = False) -> bool:

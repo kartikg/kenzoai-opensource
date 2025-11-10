@@ -24,13 +24,3 @@ echo ""
 echo "Health:"
 curl -fsS http://127.0.0.1:8000/health 2>/dev/null || echo "  core: DOWN"
 curl -fsS http://127.0.0.1:8010/rag/health 2>/dev/null || echo "  rag: DOWN"
-
-echo ""
-echo "Logs tail:"
-for f in core rag ui; do
-  file="$LOGDIR/$f.log"
-  if [ -f "$file" ]; then
-    echo "---- $f.log ----"
-    tail -n 15 "$file" || true
-  fi
-done

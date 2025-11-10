@@ -296,9 +296,10 @@ def delete_memory_note_remote(note_id: int):
     resp = _request("DELETE", f"{API_BASE}/memory/{note_id}", timeout=10)
     resp.raise_for_status()
 
-def fetch_docs_index() -> List[Dict[str, Any]]:
+def fetch_docs_index(collection: Optional[str] = None) -> List[Dict[str, Any]]:
+    params = {"collection": collection} if collection else {}
     try:
-        resp = _request("GET", f"{RAG_BASE}/rag/documents", timeout=15)
+        resp = _request("GET", f"{RAG_BASE}/rag/documents", params=params or None, timeout=15)
         if resp.ok:
             return resp.json().get("documents", [])
     except Exception:
@@ -489,6 +490,28 @@ elif menu == "Investment":
     except Exception as e:
         st.info(f"Upload positions later, then refresh. ({e})")
     st.markdown('</div>', unsafe_allow_html=True)
+    try:
+        alerts_resp = _request("GET", f"{API_BASE}/portfolio/alerts", timeout=10)
+        if alerts_resp.ok:
+            alerts = alerts_resp.json().get("alerts", {})
+            if alerts:
+                st.markdown('<div class="card">', unsafe_allow_html=True)
+                st.markdown("<div class='h1'>Daily Signals</div>", unsafe_allow_html=True)
+                risk = alerts.get("risk") or []
+                opp = alerts.get("opportunity") or []
+                if risk:
+                    st.markdown("#### ⚠️ Watchlist")
+                    for item in risk:
+                        st.write(f"• {item}")
+                if opp:
+                    st.markdown("#### 📈 Momentum")
+                    for item in opp:
+                        st.write(f"• {item}")
+                if not (risk or opp):
+                    st.caption("All quiet today.")
+                st.markdown('</div>', unsafe_allow_html=True)
+    except Exception:
+        pass
     chat_section("Investment", "Investment Agent", "Ask about allocations, risks, rebalancing…")
 
 elif menu == "Statement Upload":
@@ -638,13 +661,18 @@ elif menu == "Docs":
     left,right = st.columns([1,1])
     with left:
         files = st.file_uploader("Upload PDFs or TXT", type=["pdf","txt"], accept_multiple_files=True)
+        collection = st.text_input("Collection / Tag", "general")
         if st.button("Upload to RAG", disabled=not files):
             for f in files:
                 try:
                     mime = f.type or ("application/pdf" if f.name.lower().endswith(".pdf") else "text/plain")
-                    r = _request("POST", f"{RAG_BASE}/rag/upload",
-                                 files={"file": (f.name, f.getvalue(), mime)},
-                                 timeout=180)
+                    r = _request(
+                        "POST",
+                        f"{RAG_BASE}/rag/upload",
+                        params={"collection": collection or "general"},
+                        files={"file": (f.name, f.getvalue(), mime)},
+                        timeout=180
+                    )
                     if r.ok:
                         data = r.json()
                         st.success(f"Queued {f.name} (job {data.get('job_id')})")
@@ -672,7 +700,10 @@ elif menu == "Docs":
             except Exception as e:
                 st.error(e)
     st.markdown('</div>', unsafe_allow_html=True)
-    docs = fetch_docs_index()
+    collection_tabs = ["All", "general", "travel", "investments", "research"]
+    selected_collection = st.radio("Filter collections", collection_tabs, horizontal=True)
+    filter_value = None if selected_collection == "All" else selected_collection
+    docs = fetch_docs_index(filter_value)
     st.markdown('<div class="card">', unsafe_allow_html=True)
     st.markdown("<div class='h1'>Document Catalog</div>", unsafe_allow_html=True)
     if docs:
@@ -704,17 +735,18 @@ elif menu == "Docs":
 elif menu == "LinkedIn":
     st.markdown('<div class="card">', unsafe_allow_html=True)
     st.markdown("<div class='h1'>LinkedIn Drafts</div>", unsafe_allow_html=True)
-    topic    = st.text_input("Topic","AI for EPMs")
-    audience = st.text_input("Audience","TPMs in AI orgs")
+    use_case = st.selectbox("Template", ["LinkedIn Post", "Weekly Recap Email", "Standup Update"])
     tone     = st.selectbox("Tone",["authoritative","practical","thoughtful","storytelling"],0)
     length   = st.selectbox("Length",["Short","Medium","Long"],1)
-    count    = st.number_input("Posts to generate this cycle",1,10,2,1)
-    if st.button("Generate Posts", key="li_generate"):
+    subject  = st.text_input("Topic / Subject","AI for EPMs")
+    audience = st.text_input("Audience","TPMs in AI orgs")
+    count    = st.number_input("Drafts to generate",1,10,1,1)
+    if st.button("Generate", key="li_generate"):
         try:
-            payload = {"topic":topic,"audience":audience,"tone":tone,"length":length,"count":int(count)}
-            r = _request("POST", f"{API_BASE}/linkedin/generate", json=payload, timeout=60)
+            payload = {"topic":subject,"audience":audience,"tone":tone,"length":length,"count":int(count),"template":use_case}
+            r = _request("POST", f"{API_BASE}/content/generate", json=payload, timeout=60)
             if r.ok:
-                st.session_state["li_posts"] = r.json().get("posts", [])
+                st.session_state["li_posts"] = r.json().get("drafts", [])
                 if not st.session_state["li_posts"]:
                     st.warning("No posts returned. (Empty list)")
                 st.rerun()
@@ -835,6 +867,23 @@ elif menu == "Monitor":
             st.divider()
     else:
         st.caption("No cache status available.")
+
+    st.markdown("---")
+    st.subheader("Usage Metrics")
+    metric_rows = []
+    totals = {"messages":0,"sent":0,"recv":0}
+    for agent, data in st.session_state["metrics"].items():
+        metric_rows.append({
+            "Agent": agent,
+            "Messages": data["messages"],
+            "Tokens sent": data["sent_tokens"],
+            "Tokens recv": data["recv_tokens"],
+        })
+        totals["messages"] += data["messages"]
+        totals["sent"] += data["sent_tokens"]
+        totals["recv"] += data["recv_tokens"]
+    st.dataframe(pd.DataFrame(metric_rows), hide_index=True, use_container_width=True)
+    st.caption(f"Total messages: {totals['messages']} • Tokens sent {totals['sent']:,} • Tokens recv {totals['recv']:,}")
 
     st.markdown("---")
     st.subheader("Smoke & E2E Tests")

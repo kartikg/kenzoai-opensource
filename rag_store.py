@@ -25,7 +25,8 @@ def ensure_tables():
             uploaded_at INTEGER,
             status TEXT NOT NULL DEFAULT 'pending',
             chunk_count INTEGER NOT NULL DEFAULT 0,
-            error TEXT
+            error TEXT,
+            collection TEXT DEFAULT 'general'
         )""")
         cur.execute("""
         CREATE TABLE IF NOT EXISTS rag_chunk_hashes(
@@ -36,15 +37,15 @@ def ensure_tables():
         con.commit()
 
 
-def register_document(filename: str, stored_path: str, size_bytes: int) -> str:
+def register_document(filename: str, stored_path: str, size_bytes: int, collection: str = "general") -> str:
     doc_id = str(uuid.uuid4())
     ts = int(time.time())
     with _connect() as con:
         cur = con.cursor()
         cur.execute("""
-            INSERT INTO rag_documents(id, filename, stored_path, size_bytes, uploaded_at, status, chunk_count, error)
-            VALUES(?,?,?,?,?,?,?,?)
-        """, (doc_id, filename, stored_path, size_bytes, ts, "pending", 0, None))
+            INSERT INTO rag_documents(id, filename, stored_path, size_bytes, uploaded_at, status, chunk_count, error, collection)
+            VALUES(?,?,?,?,?,?,?,?,?)
+        """, (doc_id, filename, stored_path, size_bytes, ts, "pending", 0, None, collection))
         con.commit()
     return doc_id
 
@@ -70,10 +71,13 @@ def update_document(doc_id: str, status: Optional[str] = None, chunk_count: Opti
         con.commit()
 
 
-def list_documents() -> List[Dict[str, object]]:
+def list_documents(collection: Optional[str] = None) -> List[Dict[str, object]]:
     with _connect() as con:
         cur = con.cursor()
-        cur.execute("SELECT id, filename, size_bytes, uploaded_at, status, chunk_count, error FROM rag_documents ORDER BY uploaded_at DESC")
+        if collection:
+            cur.execute("SELECT id, filename, size_bytes, uploaded_at, status, chunk_count, error, collection FROM rag_documents WHERE collection=? ORDER BY uploaded_at DESC", (collection,))
+        else:
+            cur.execute("SELECT id, filename, size_bytes, uploaded_at, status, chunk_count, error, collection FROM rag_documents ORDER BY uploaded_at DESC")
         rows = cur.fetchall()
     return [
         {
@@ -84,6 +88,7 @@ def list_documents() -> List[Dict[str, object]]:
             "status": row[4],
             "chunk_count": row[5],
             "error": row[6],
+            "collection": row[7],
         }
         for row in rows
     ]

@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
-from fastapi import FastAPI, UploadFile, File, Query, HTTPException
+from fastapi import FastAPI, UploadFile, File, Query, HTTPException, Body
 from pypdf import PdfReader
 
 from numpy_compat import ensure_numpy_aliases
@@ -143,7 +143,7 @@ def health():
 
 
 @app.post("/rag/upload")
-async def rag_upload(file: UploadFile = File(...)):
+async def rag_upload(file: UploadFile = File(...), collection: str = Query("general")):
     raw = await file.read()
     if not raw:
         raise HTTPException(status_code=400, detail="Empty file upload")
@@ -152,7 +152,7 @@ async def rag_upload(file: UploadFile = File(...)):
     path = os.path.join(DATA_DIR, stored_name)
     with open(path, "wb") as f:
         f.write(raw)
-    doc_id = register_document(fname, path, len(raw))
+    doc_id = register_document(fname, path, len(raw), collection=collection)
     job_id = str(uuid.uuid4())
     _record_job(job_id, doc_id, "queued")
     _executor.submit(_process_document, job_id, doc_id, path, fname, file.content_type or "text/plain")
@@ -169,8 +169,8 @@ def rag_job(job_id: str):
 
 
 @app.get("/rag/documents")
-def rag_documents():
-    return {"documents": list_documents()}
+def rag_documents(collection: Optional[str] = Query(default=None)):
+    return {"documents": list_documents(collection)}
 
 
 @app.delete("/rag/documents/{doc_id}")
