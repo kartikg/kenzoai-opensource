@@ -1,4 +1,4 @@
-import os, time, uuid, sqlite3, tempfile, io, hashlib, re
+import os, time, uuid, sqlite3, tempfile, io, hashlib, re, yaml
 from typing import List, Dict, Optional, Tuple
 
 from numpy_compat import ensure_numpy_aliases
@@ -17,6 +17,41 @@ STATEMENTS_DIR = os.path.join(get_base_dir(), "portfolio", "statements")
 os.makedirs(STATEMENTS_DIR, exist_ok=True)
 
 DB_PATH = get_db_path()
+PROFILES_PATH = os.path.join(get_base_dir(), "statement_profiles.yaml")
+SYMBOL_ALIASES: Dict[str, str] = {}
+
+
+def _load_profiles() -> List[Dict[str, List[str]]]:
+    if not os.path.exists(PROFILES_PATH):
+        return []
+    try:
+        with open(PROFILES_PATH, "r", encoding="utf-8") as fh:
+            data = yaml.safe_load(fh) or {}
+            profiles = data.get("profiles") or {}
+            normalized = []
+            for name, fields in profiles.items():
+                normalized.append({
+                    "name": name,
+                    **{field: [s.strip().lower() for s in names] for field, names in (fields or {}).items()}
+                })
+            return normalized
+    except Exception:
+        return []
+
+
+def _load_aliases() -> Dict[str, str]:
+    if not os.path.exists(PROFILES_PATH):
+        return {}
+    try:
+        with open(PROFILES_PATH, "r", encoding="utf-8") as fh:
+            data = yaml.safe_load(fh) or {}
+            aliases = data.get("aliases") or {}
+            return {str(k).strip().upper(): str(v).strip().upper() for k, v in aliases.items() if k and v}
+    except Exception:
+        return {}
+
+
+SYMBOL_ALIASES = _load_aliases()
 
 
 def _connect() -> sqlite3.Connection:
@@ -473,6 +508,33 @@ def _normalize_col(name: str) -> str:
     return " ".join(base.split())
 
 
+def _profile_column_map(col_map: Dict[str, str]) -> Optional[Dict[str, str]]:
+    profiles = _load_profiles()
+    if not profiles:
+        return None
+    best_profile = None
+    best_score = 0
+    for profile in profiles:
+        score = 0
+        for values in profile.values():
+            if isinstance(values, list):
+                score += sum(1 for v in values if v in col_map)
+        if score > best_score:
+            best_score = score
+            best_profile = profile
+    if not best_profile or best_score == 0:
+        return None
+    resolved: Dict[str, str] = {}
+    for field, names in best_profile.items():
+        if field == "name" or not isinstance(names, list):
+            continue
+        for candidate in names:
+            if candidate in col_map:
+                resolved[candidate] = col_map[candidate]
+                break
+    return resolved or None
+
+
 def _extract_positions_from_csv(text: str) -> List[Dict[str, Optional[float]]]:
     cleaned = _trim_to_header(text)
     if not cleaned:
@@ -484,8 +546,14 @@ def _extract_positions_from_csv(text: str) -> List[Dict[str, Optional[float]]]:
     if df.empty:
         return []
     col_map = {_normalize_col(col): col for col in df.columns}
+    profile_lookup = _profile_column_map(col_map)
 
     def _match(candidates: List[str]) -> Optional[str]:
+        if profile_lookup:
+            for cand in candidates:
+                norm = _normalize_col(cand)
+                if norm in profile_lookup:
+                    return profile_lookup[norm]
         cand_norm = [_normalize_col(c) for c in candidates]
         for norm_name, original in col_map.items():
             for cand in cand_norm:
@@ -503,7 +571,8 @@ def _extract_positions_from_csv(text: str) -> List[Dict[str, Optional[float]]]:
 
     positions: List[Dict[str, Optional[float]]] = []
     for _, row in df.iterrows():
-        symbol = str(row[sym_col]).strip()
+        raw_symbol = str(row[sym_col]).strip()
+        symbol = _normalize_symbol_value(raw_symbol)
         if not symbol:
             continue
         qty = _to_float(row[qty_col]) or 0
@@ -581,3 +650,17 @@ def _fetch_live_prices(symbols: List[str]) -> Dict[str, float]:
     except Exception:
         pass
     return results
+
+
+def _normalize_symbol_value(symbol: str) -> Optional[str]:
+    sym = symbol.strip().upper()
+    if not sym:
+        return None
+    if sym in {"NAN", "NA", "NONE"}:
+        return None
+    alias = SYMBOL_ALIASES.get(sym)
+    if alias:
+        return alias
+    if re.fullmatch(r"[A-Z]{1,5}(\.[A-Z])?", sym):
+        return sym
+    return None

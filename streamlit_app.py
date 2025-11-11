@@ -133,6 +133,36 @@ def freshness_badge(updated_at: Optional[int], interval: int) -> str:
     return status_badge("error")
 
 
+def _render_account_section(label: str, payload: Dict[str, Dict[str, Any]]):
+    summary = payload.get("summary", {})
+    positions = payload.get("positions", [])
+    cols = st.columns(4)
+    cols[0].metric(f"{label} Value", f"${summary.get('portfolio_value',0):,.0f}")
+    cols[1].metric("Cost Basis", f"${summary.get('cost_basis',0):,.0f}")
+    cols[2].metric("Gain", f"${summary.get('unrealized_gain',0):,.0f}")
+    gain_pct_acct = summary.get("unrealized_gain_pct")
+    cols[3].metric("Gain %", f"{gain_pct_acct:.2f}%" if gain_pct_acct is not None else "–")
+    if positions:
+        table_rows = []
+        for p in positions:
+            table_rows.append({
+                "symbol": p.get("symbol"),
+                "quantity": p.get("quantity"),
+                "avg_cost": p.get("avg_cost"),
+                "cost_basis": p.get("cost_basis"),
+                "last_price": p.get("last_price"),
+                "market_value": p.get("market_value"),
+                "unrealized_gain": p.get("unrealized_gain"),
+                "unrealized_gain_pct": p.get("unrealized_gain_pct"),
+                "currency": p.get("currency", "USD"),
+            })
+        st.dataframe(pd.DataFrame(table_rows), use_container_width=True, hide_index=True)
+    else:
+        st.info("No holdings yet.")
+
+
+
+
 def render_tool_traces(traces: Optional[List[Dict[str, Any]]]):
     if not traces:
         return
@@ -420,12 +450,6 @@ if menu == "Home":
 elif menu == "Investment":
     st.markdown('<div class="card">', unsafe_allow_html=True)
     st.markdown("<div class='h1'>Portfolio Dashboard</div>", unsafe_allow_html=True)
-    accounts = fetch_accounts()
-    default_acct = st.session_state.get("portfolio_account", accounts[0])
-    if default_acct not in accounts:
-        default_acct = accounts[0]
-    portfolio_acct = st.selectbox("Account", accounts, index=accounts.index(default_acct))
-    st.session_state["portfolio_account"] = portfolio_acct
     if st.button("Refresh portfolio now", key="refresh_portfolio_btn"):
         try:
             _request("POST", f"{API_BASE}/portfolio/refresh", timeout=60)
@@ -451,42 +475,11 @@ elif menu == "Investment":
         c5.metric("Holdings", str(holdings))
 
         acct_payload = data.get("accounts", {})
-        if acct_payload:
-            st.markdown("#### Account Breakdown")
-            ordered_accounts = ["Investment", "Retirement"]
-            ordered_accounts += [acct for acct in acct_payload.keys() if acct not in ordered_accounts]
-            for acct_name in ordered_accounts:
-                payload = acct_payload.get(acct_name)
-                if not payload:
-                    continue
-                summary = payload.get("summary", {})
-                positions = payload.get("positions", [])
-                st.markdown(f"##### {acct_name} Portfolio")
-                cols = st.columns(4)
-                cols[0].metric("Value", f"${summary.get('portfolio_value',0):,.0f}")
-                cols[1].metric("Cost Basis", f"${summary.get('cost_basis',0):,.0f}")
-                cols[2].metric("Gain", f"${summary.get('unrealized_gain',0):,.0f}")
-                gain_pct_acct = summary.get("unrealized_gain_pct")
-                cols[3].metric("Gain %", f"{gain_pct_acct:.2f}%" if gain_pct_acct is not None else "–")
-                if positions:
-                    table_rows = []
-                    for p in positions:
-                        table_rows.append({
-                            "symbol": p.get("symbol"),
-                            "quantity": p.get("quantity"),
-                            "avg_cost": p.get("avg_cost"),
-                            "cost_basis": p.get("cost_basis"),
-                            "last_price": p.get("last_price"),
-                            "market_value": p.get("market_value"),
-                            "unrealized_gain": p.get("unrealized_gain"),
-                            "unrealized_gain_pct": p.get("unrealized_gain_pct"),
-                            "currency": p.get("currency", "USD"),
-                        })
-                    st.dataframe(pd.DataFrame(table_rows), use_container_width=True, hide_index=True)
-                else:
-                    st.info("No holdings for this account yet.")
-        else:
-            st.info("Upload positions later, then refresh.")
+        st.markdown("<div style='display:grid;grid-template-columns:repeat(auto-fit,minmax(350px,1fr));gap:18px;'>", unsafe_allow_html=True)
+        for label in ["Investment", "Retirement"]:
+            payload = acct_payload.get(label, {"summary": {}, "positions": []})
+            _render_account_section(label, payload)
+        st.markdown("</div>", unsafe_allow_html=True)
     except Exception as e:
         st.info(f"Upload positions later, then refresh. ({e})")
     st.markdown('</div>', unsafe_allow_html=True)
@@ -499,16 +492,23 @@ elif menu == "Investment":
                 st.markdown("<div class='h1'>Daily Signals</div>", unsafe_allow_html=True)
                 risk = alerts.get("risk") or []
                 opp = alerts.get("opportunity") or []
-                if risk:
+                cols = st.columns(2)
+                with cols[0]:
                     st.markdown("#### ⚠️ Watchlist")
-                    for item in risk:
-                        st.write(f"• {item}")
-                if opp:
+                    if risk:
+                        for item in risk:
+                            st.markdown(f"<div class='subcard'>{item}</div>", unsafe_allow_html=True)
+                    else:
+                        st.caption("No risk signals.")
+                with cols[1]:
                     st.markdown("#### 📈 Momentum")
-                    for item in opp:
-                        st.write(f"• {item}")
-                if not (risk or opp):
-                    st.caption("All quiet today.")
+                    if opp:
+                        for item in opp:
+                            st.markdown(f"<div class='subcard'>{item}</div>", unsafe_allow_html=True)
+                    else:
+                        st.caption("No momentum signals.")
+            if not (risk or opp):
+                st.caption("All quiet today.")
                 st.markdown('</div>', unsafe_allow_html=True)
     except Exception:
         pass

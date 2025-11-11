@@ -1,0 +1,13 @@
+profiles:
+  schwab:
+    symbol: ["Symbol", "Security", "Ticker"]
+    quantity: ["Quantity", "Qty", "Shares"]
+    cost_basis: ["Cost Basis", "Total Cost"]
+    market_value: ["Market Value", "Current Value", "Mkt Val"]
+    price: ["Price", "Last Price"]
+  fidelity:
+    symbol: ["Symbol", "Security Description"]
+    quantity: ["Quantity", "Qty"]
+    cost_basis: ["Cost Basis", "Total Cost"]
+    market_value: ["Market Value", "Current Value"]
+    price: ["Price", "Last Price"]
