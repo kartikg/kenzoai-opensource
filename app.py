@@ -241,6 +241,7 @@ def suggest(agent: str, chat_id: int, n: int = 3):
 def chat(in_: ChatIn):
     agent = in_.agent if in_.agent in AGENTS else "Home"
     chat_id = in_.chat_id or create_conversation(agent)
+    history_block = history_plain(chat_id)
     add_message(chat_id, "user", in_.prompt)
     mem_block = agent_memory_block(agent, in_.prompt)
     tool_traces = gather_tool_traces(agent, in_.prompt)
@@ -249,7 +250,7 @@ def chat(in_: ChatIn):
         f"{sys_prompt(agent)}\n"
         f"{mem_block}"
         f"{tool_block}"
-        f"[CHAT HISTORY]\n{history_plain(chat_id)}\n"
+        f"[CHAT HISTORY]\n{history_block}\n"
         f"User: {in_.prompt}\nAssistant:"
     )
     chunks: List[str] = []
@@ -265,6 +266,7 @@ def chat(in_: ChatIn):
 def chat_stream(in_: ChatIn):
     agent = in_.agent if in_.agent in AGENTS else "Home"
     chat_id = in_.chat_id or create_conversation(agent)
+    history_block = history_plain(chat_id)
     add_message(chat_id, "user", in_.prompt)
     mem_block = agent_memory_block(agent, in_.prompt)
     tool_traces = gather_tool_traces(agent, in_.prompt)
@@ -273,7 +275,7 @@ def chat_stream(in_: ChatIn):
         f"{sys_prompt(agent)}\n"
         f"{mem_block}"
         f"{tool_block}"
-        f"[CHAT HISTORY]\n{history_plain(chat_id)}\n"
+        f"[CHAT HISTORY]\n{history_block}\n"
         f"User: {in_.prompt}\nAssistant:"
     )
 

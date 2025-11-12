@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
-from fastapi import FastAPI, UploadFile, File, Query, HTTPException, Body
+from fastapi import FastAPI, UploadFile, File, Query, HTTPException, Body, Depends, Header
 from pypdf import PdfReader
 
 from numpy_compat import ensure_numpy_aliases
@@ -17,7 +17,7 @@ ensure_numpy_aliases()
 from sentence_transformers import SentenceTransformer
 
 from chroma_helper import persistent_client
-from kenzo_config import get_rag_data_dir, get_chroma_dir
+from kenzo_config import get_rag_data_dir, get_chroma_dir, get_api_key
 from rag_store import (
     ensure_tables as ensure_rag_tables,
     register_document,
@@ -33,17 +33,31 @@ app = FastAPI(title="KenzoAI RAG", version="0.3")
 
 DATA_DIR = get_rag_data_dir()
 DB_DIR = get_chroma_dir()
+API_KEY = get_api_key()
 
 EMB_MODEL_NAME = "all-MiniLM-L6-v2"
 _model = SentenceTransformer(EMB_MODEL_NAME)
 
 client = persistent_client(path=DB_DIR)
-collection = client.get_or_create_collection("kenzo_docs")
+docs_collection = client.get_or_create_collection("kenzo_docs")
 ensure_rag_tables()
 
 _executor = ThreadPoolExecutor(max_workers=2)
 _jobs_lock = threading.Lock()
 _jobs: Dict[str, Dict[str, Optional[str]]] = {}
+
+
+async def require_api_key(
+    x_kenzo_api_key: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+):
+    if not API_KEY:
+        return
+    token = x_kenzo_api_key
+    if not token and authorization and authorization.lower().startswith("bearer "):
+        token = authorization.split(" ", 1)[1]
+    if token != API_KEY:
+        raise HTTPException(status_code=401, detail="Invalid or missing API key")
 
 
 @dataclass
@@ -101,7 +115,7 @@ def _record_job(job_id: str, doc_id: str, status: str, error: Optional[str] = No
         _jobs[job_id] = {"job_id": job_id, "doc_id": doc_id, "status": status, "error": error}
 
 
-def _process_document(job_id: str, doc_id: str, stored_path: str, filename: str, mime: str):
+def _process_document(job_id: str, doc_id: str, stored_path: str, filename: str, mime: str, collection_name: str):
     _record_job(job_id, doc_id, "processing")
     update_document(doc_id, status="processing", error=None)
     try:
@@ -125,10 +139,11 @@ def _process_document(job_id: str, doc_id: str, stored_path: str, filename: str,
                 "page": chunk.page,
                 "chunk_order": chunk.order,
                 "chunk_hash": chunk.chunk_hash,
+                "collection": collection_name,
             }
             for chunk in filtered
         ]
-        collection.add(ids=ids, documents=texts, metadatas=metadatas, embeddings=embeddings)
+        docs_collection.add(ids=ids, documents=texts, metadatas=metadatas, embeddings=embeddings)
         register_hashes(doc_id, [chunk.chunk_hash for chunk in filtered])
         update_document(doc_id, status="ready", chunk_count=len(filtered), error=None)
         _record_job(job_id, doc_id, "completed")
@@ -142,7 +157,7 @@ def health():
     return {"status": "ok", "time": int(time.time()), "embeddings": EMB_MODEL_NAME}
 
 
-@app.post("/rag/upload")
+@app.post("/rag/upload", dependencies=[Depends(require_api_key)])
 async def rag_upload(file: UploadFile = File(...), collection: str = Query("general")):
     raw = await file.read()
     if not raw:
@@ -155,11 +170,19 @@ async def rag_upload(file: UploadFile = File(...), collection: str = Query("gene
     doc_id = register_document(fname, path, len(raw), collection=collection)
     job_id = str(uuid.uuid4())
     _record_job(job_id, doc_id, "queued")
-    _executor.submit(_process_document, job_id, doc_id, path, fname, file.content_type or "text/plain")
+    _executor.submit(
+        _process_document,
+        job_id,
+        doc_id,
+        path,
+        fname,
+        file.content_type or "text/plain",
+        collection,
+    )
     return {"ok": True, "doc_id": doc_id, "job_id": job_id, "status": "processing"}
 
 
-@app.get("/rag/jobs/{job_id}")
+@app.get("/rag/jobs/{job_id}", dependencies=[Depends(require_api_key)])
 def rag_job(job_id: str):
     with _jobs_lock:
         job = _jobs.get(job_id)
@@ -168,31 +191,36 @@ def rag_job(job_id: str):
     return {"job": job}
 
 
-@app.get("/rag/documents")
+@app.get("/rag/documents", dependencies=[Depends(require_api_key)])
 def rag_documents(collection: Optional[str] = Query(default=None)):
     return {"documents": list_documents(collection)}
 
 
-@app.delete("/rag/documents/{doc_id}")
+@app.delete("/rag/documents/{doc_id}", dependencies=[Depends(require_api_key)])
 def rag_delete(doc_id: str):
     doc = get_document(doc_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
     try:
-        collection.delete(where={"doc_id": doc_id})
+        docs_collection.delete(where={"doc_id": doc_id})
     except Exception:
         pass
     delete_document_record(doc_id)
     return {"ok": True}
 
 
-@app.get("/rag/query")
-def rag_query(q: str = Query(...), k: int = 5):
+@app.get("/rag/query", dependencies=[Depends(require_api_key)])
+def rag_query(q: str = Query(...), k: int = 5, collection: Optional[str] = Query(default=None)):
     query = q.strip()
     if not query:
         raise HTTPException(status_code=400, detail="Query cannot be empty")
     q_emb = _model.encode([query], normalize_embeddings=True).tolist()[0]
-    res = collection.query(query_embeddings=[q_emb], n_results=max(1, min(k, 10)))
+    where = {"collection": collection} if collection else None
+    res = docs_collection.query(
+        query_embeddings=[q_emb],
+        n_results=max(1, min(k, 10)),
+        where=where,
+    )
     docs = res.get("documents", [[]])[0]
     metas = res.get("metadatas", [[]])[0]
     matches = []

@@ -2,7 +2,7 @@ import logging
 import os
 import threading
 import time
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, List
 
 from investment_statements import list_account_types, portfolio_snapshot
 

@@ -205,6 +205,16 @@ class InvestmentKnowledge:
             os.remove(stored_path)
             raise ValueError("No text content extracted from the file.")
 
+        parsed_positions = None
+        if ext == "csv":
+            parsed_positions = _extract_positions_from_csv(text)
+            if not parsed_positions:
+                try:
+                    os.remove(stored_path)
+                except Exception:
+                    pass
+                raise ValueError("Could not parse holdings from CSV. Ensure headers include Symbol and Quantity.")
+
         acct = normalize_account_type(account_type)
         rec = self._insert_record(filename, stored_path, acct)
         statement_id = rec["id"]
@@ -216,15 +226,8 @@ class InvestmentKnowledge:
                 self.collection.add(ids=ids, documents=chunks, metadatas=metas)
             except Exception:
                 pass
-        if ext == "csv":
-            positions = _extract_positions_from_csv(text)
-            if not positions:
-                try:
-                    os.remove(stored_path)
-                except Exception:
-                    pass
-                raise ValueError("Could not parse holdings from CSV. Ensure headers include Symbol and Quantity.")
-            _replace_positions(statement_id, positions)
+        if parsed_positions:
+            _replace_positions(statement_id, parsed_positions)
         return {"id": statement_id, "filename": filename, "uploaded_at": rec["uploaded_at"]}
 
     def context_for(self, query: str, k: int = 4) -> str:
