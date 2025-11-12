@@ -5,9 +5,17 @@
 # <bitbar.author>Your Name</bitbar.author>
 # <bitbar.desc>Control KenzoAI services from the macOS menu bar.</bitbar.desc>
 
-ROOT="$HOME/Documents/KenzoAI"
-LOGDIR="$ROOT/logs"
-PIDDIR="$ROOT/pids"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+ROOT="${KENZO_REPO_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+if [ -f "$ROOT/.env" ]; then
+  set -a
+  # shellcheck disable=SC1090
+  source "$ROOT/.env"
+  set +a
+fi
+BASE_DIR="${KENZO_BASE_DIR:-$ROOT}"
+LOGDIR="$BASE_DIR/logs"
+PIDDIR="$BASE_DIR/pids"
 
 health_icon="🔴"
 if curl -fsS http://127.0.0.1:8000/health >/dev/null 2>&1 && curl -fsS http://127.0.0.1:8010/rag/health >/dev/null 2>&1; then

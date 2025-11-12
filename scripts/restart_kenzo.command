@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-"$HOME/Documents/KenzoAI/scripts/stop_kenzo.command"
-"$HOME/Documents/KenzoAI/scripts/start_kenzo.command"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+"$SCRIPT_DIR/stop_kenzo.command"
+"$SCRIPT_DIR/start_kenzo.command"

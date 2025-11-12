@@ -3,11 +3,13 @@ import os
 from functools import lru_cache
 from typing import List, Optional
 
-_DEFAULT_BASE_DIR = os.path.join(os.path.expanduser("~"), "Documents", "KenzoAI")
-
 
 def _expand(path: str) -> str:
     return os.path.abspath(os.path.expanduser(path))
+
+
+_REPO_ROOT = _expand(os.path.dirname(__file__))
+_DEFAULT_BASE_DIR = _expand(os.getenv("KENZO_DEFAULT_BASE_DIR", _REPO_ROOT))
 
 
 @lru_cache(maxsize=None)

@@ -33,26 +33,42 @@ Feature	Description
 
 ⸻
 
-2️⃣ Folder Structure
+2️⃣ Quick Start
+	1.	git clone https://github.com/you/KenzoAI-opensource.git && cd KenzoAI-opensource
+	2.	./scripts/bootstrap_runtime.sh (creates `.venv`, installs deps, copies `.env`, and prepares `runtime/`)
+	3.	Update `.env` with your API key + Ollama settings (template values are placeholders only)
+	4.	./scripts/start_kenzo.command to launch API, RAG server, and Streamlit
+	5.	Navigate to http://localhost:8501 to use the UI; credentials are whatever you set in `.env`
 
-~/Documents/KenzoAI/
-├── app.py                     # Core FastAPI backend
-├── rag_server.py              # RAG server
-├── streamlit_app.py           # UI frontend
-├── embeddings/                # (to be added later)
-├── scripts/
-│   ├── start_kenzo.command
-│   ├── stop_kenzo.command
-│   ├── restart_kenzo.command
-│   └── status_kenzo.command
-├── logo/
-│   ├── darklogo.png
-│   └── lightlogo.png
-├── logs/
-│   ├── core.log
-│   ├── rag.log
-│   └── ui.log
-└── README.md
+Manual setup (if you prefer to do it yourself):
+```
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+echo "KENZO_BASE_DIR=$(pwd)/runtime" >> .env
+mkdir -p runtime
+```
+Then follow the same start/stop commands below.
+
+⸻
+
+📁 Runtime Layout
+
+Repository root
+├── app.py / rag_server.py / streamlit_app.py
+├── scripts/*.command         # macOS helpers & SwiftBar integration
+├── scripts/bootstrap_runtime.sh # optional one-shot bootstrapper
+├── samples/                  # Safe demo CSVs for testing
+├── tests/                    # Pytest suites + e2e shell test
+└── .env                      # Not committed; copied from .env.example
+
+$KENZO_BASE_DIR (defaults to repo root unless overridden)
+├── logs/                     # core.log, rag.log, ui.log
+├── pids/                     # service PID files
+├── chroma/                   # embedding store (auto-created)
+├── rag_data/                 # document chunks
+├── uploads/                  # user-provided docs
+└── portfolio/statements/     # user CSV/PDF statements (local only)
 
 
 ⸻
@@ -61,17 +77,35 @@ Feature	Description
 
 ✅ Start manually
 
-~/Documents/KenzoAI/scripts/start_kenzo.command
+./scripts/start_kenzo.command
+	• Loads `.env`, sets `KENZO_BASE_DIR`, activates `.venv`, and runs all services.
 
 🛑 Stop manually
 
-~/Documents/KenzoAI/scripts/stop_kenzo.command
+./scripts/stop_kenzo.command
 
 🔄 Restart or check status
 
-~/Documents/KenzoAI/scripts/restart_kenzo.command
-~/Documents/KenzoAI/scripts/status_kenzo.command
+./scripts/restart_kenzo.command
+./scripts/status_kenzo.command
 
+Prefer manual processes? In separate terminals, run:
+```
+source .venv/bin/activate
+uvicorn app:app --host 127.0.0.1 --port 8000
+uvicorn rag_server:app --host 127.0.0.1 --port 8010
+streamlit run streamlit_app.py --server.port 8501
+```
+
+
+⸻
+
+🗂️ Sample Data & Privacy
+
+- `samples/portfolio/*.csv` are fully synthetic Fidelity/Schwab statements that exercise the ingestion flow without exposing real holdings.
+- Upload directories (`uploads/`, `rag_data/`, `portfolio/statements/`) are gitignored and created at runtime so no personal data is ever tracked.
+- If you need demo docs for RAG, drop any public PDFs into `${KENZO_BASE_DIR}/uploads/`; they remain local to your machine.
+- Before publishing changes, run `git status`—only source files, scripts, docs, and synthetic samples should ever appear in commits.
 
 ⸻
 
@@ -92,20 +126,6 @@ brew install --cask swiftbar
 	•	Includes live logs, Start/Stop/Restart buttons
 	4.	To auto-launch on startup:
 	•	System Settings → General → Login Items → add SwiftBar.app
-
-⸻
-
-💾 Recommended .gitignore
-
-venv/
-__pycache__/
-.DS_Store
-logs/
-pids/
-.streamlit/
-.env
-*.local
-
 
 ⸻
 
@@ -144,7 +164,8 @@ AI | Program Management | Research | Innovation
 
 - Open the **Statement Upload** workspace in Streamlit to ingest brokerage statements and manage them in one place.
 - Supported file types: **CSV** (preferred) and **PDF**. The CSV parser understands Fidelity/Schwab headers such as `"Qty (Quantity)"`, `"Mkt Val (Market Value)"`, etc. PDFs are chunked for RAG context but do not currently populate the dashboard.
-- Uploaded files are stored under `~/Documents/KenzoAI/portfolio/statements/` and tracked in SQLite alongside parsed holdings. Delete a row from the UI to remove both the on-disk file and its embeddings.
+- Uploaded files are stored under `${KENZO_BASE_DIR}/portfolio/statements/` (defaults to `<repo>/portfolio/statements`). Delete a row from the UI to remove both the on-disk file and its embeddings.
+- Want sample data? Drop the sanitized CSVs from `samples/portfolio/` into the uploader—they match the supported Fidelity/Schwab schemas.
 - The Investment tab now uses `/portfolio/summary`, which pulls the latest parsed CSV holdings (with automatic re-parsing if needed) so the table and metrics always match your uploads.
 
 🧪 Monitor Tab Smoke Tests
@@ -154,6 +175,7 @@ AI | Program Management | Research | Innovation
 
 ⚙️ Config Notes
 
+- Copy `.env.example` to `.env` to keep secrets and machine-specific overrides. All helper scripts auto-source this file.
 - All paths (DB, chroma, statements, logos) can be overridden via `KENZO_BASE_DIR` or per-resource env vars (see `kenzo_config.py`).
 - `KENZO_API_BASE_URL` / `KENZO_RAG_BASE_URL` allow pointing the UI at remote servers if you deploy the FastAPI or RAG services elsewhere.
 - Chroma now uses local hash embeddings by default—no external downloads—so uploads stay fast and private.

@@ -1,0 +1,4 @@
+"Account","Symbol","Security Description","Quantity","Last Price","Market Value","Cost Basis","Unrealized Gain/Loss"
+"Individual","VOO","Vanguard S&P 500 ETF",20,500.23,10004.60,8500.00,1504.60
+"Individual","SCHD","Schwab U.S. Dividend Equity ETF",35,80.75,2826.25,2600.00,226.25
+"401k","QLD","ProShares Ultra QQQ",10,71.40,714.00,900.00,-186.00

@@ -1,10 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$HOME/Documents/KenzoAI"
-VENV="$ROOT/venv"
-LOGDIR="$ROOT/logs"
-PIDDIR="$ROOT/pids"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+ROOT="${KENZO_REPO_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+if [ -f "$ROOT/.env" ]; then
+  set -a
+  # shellcheck disable=SC1090
+  source "$ROOT/.env"
+  set +a
+fi
+BASE_DIR="${KENZO_BASE_DIR:-$ROOT}"
+export KENZO_BASE_DIR="$BASE_DIR"
+VENV="${KENZO_VENV_DIR:-$ROOT/venv}"
+if [ ! -d "$VENV" ] && [ -d "$ROOT/.venv" ]; then
+  VENV="$ROOT/.venv"
+fi
+LOGDIR="$BASE_DIR/logs"
+PIDDIR="$BASE_DIR/pids"
 
 mkdir -p "$LOGDIR" "$PIDDIR"
 cd "$ROOT"

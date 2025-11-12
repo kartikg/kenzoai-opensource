@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$HOME/Documents/KenzoAI"
-PIDDIR="$ROOT/pids"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+ROOT="${KENZO_REPO_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+if [ -f "$ROOT/.env" ]; then
+  set -a
+  # shellcheck disable=SC1090
+  source "$ROOT/.env"
+  set +a
+fi
+BASE_DIR="${KENZO_BASE_DIR:-$ROOT}"
+PIDDIR="$BASE_DIR/pids"
 
 stop_pid() {
   local file="$1"
