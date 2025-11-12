@@ -34,7 +34,16 @@ def ensure_tables():
             doc_id TEXT NOT NULL,
             FOREIGN KEY(doc_id) REFERENCES rag_documents(id)
         )""")
+        _ensure_column(con, "rag_documents", "collection", "TEXT DEFAULT 'general'")
+        cur.execute("UPDATE rag_documents SET collection='general' WHERE collection IS NULL")
         con.commit()
+
+
+def _ensure_column(con: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
+    cur = con.cursor()
+    cur.execute(f"PRAGMA table_info({table})")
+    if column not in {row[1] for row in cur.fetchall()}:
+        cur.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
 
 def register_document(filename: str, stored_path: str, size_bytes: int, collection: str = "general") -> str:

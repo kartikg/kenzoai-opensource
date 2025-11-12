@@ -87,7 +87,7 @@ def sys_prompt(agent: str) -> str:
     table = {
         "Investment": "You are KenzoAI's Investment Agent. Be concise, risk-aware, and practical.",
         "Travel": "You are KenzoAI's Travel Agent. Plan routes, dates, hotels, and trade-offs.",
-        "Docs": "You are KenzoAI's Docs RAG Agent. Answer grounded by uploaded docs; ask clarifiers.",
+        "Docs": "You are KenzoAI's Docs RAG Agent. Treat each query independently, grounded only in the uploaded documents relevant to that question.",
         "LinkedIn": "You are a LinkedIn content coach for a TPM in AI. Practical and credible.",
         "Cars": "You are an automotive research analyst. Summarize news, specs, and buyer trade-offs.",
         "Home": "You are KenzoAI, a helpful multi-agent assistant. Keep answers crisp and actionable."
@@ -241,7 +241,7 @@ def suggest(agent: str, chat_id: int, n: int = 3):
 def chat(in_: ChatIn):
     agent = in_.agent if in_.agent in AGENTS else "Home"
     chat_id = in_.chat_id or create_conversation(agent)
-    history_block = history_plain(chat_id)
+    history_block = "" if agent == "Docs" else history_plain(chat_id)
     add_message(chat_id, "user", in_.prompt)
     mem_block = agent_memory_block(agent, in_.prompt)
     tool_traces = gather_tool_traces(agent, in_.prompt)
@@ -266,7 +266,7 @@ def chat(in_: ChatIn):
 def chat_stream(in_: ChatIn):
     agent = in_.agent if in_.agent in AGENTS else "Home"
     chat_id = in_.chat_id or create_conversation(agent)
-    history_block = history_plain(chat_id)
+    history_block = "" if agent == "Docs" else history_plain(chat_id)
     add_message(chat_id, "user", in_.prompt)
     mem_block = agent_memory_block(agent, in_.prompt)
     tool_traces = gather_tool_traces(agent, in_.prompt)

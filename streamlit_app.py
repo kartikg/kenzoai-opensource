@@ -660,12 +660,18 @@ elif menu == "Docs":
     st.markdown("<div class='h1'>Your Documents</div>", unsafe_allow_html=True)
     left,right = st.columns([1,1])
     with left:
-        files = st.file_uploader("Upload PDFs or TXT", type=["pdf","txt"], accept_multiple_files=True)
+        files = st.file_uploader("Upload PDFs, CSVs, or TXT", type=["pdf","txt","csv"], accept_multiple_files=True)
         collection = st.text_input("Collection / Tag", "general")
         if st.button("Upload to RAG", disabled=not files):
             for f in files:
                 try:
-                    mime = f.type or ("application/pdf" if f.name.lower().endswith(".pdf") else "text/plain")
+                    mime = f.type or (
+                        "application/pdf"
+                        if f.name.lower().endswith(".pdf")
+                        else "text/plain"
+                    )
+                    if f.name.lower().endswith(".csv"):
+                        mime = "text/csv"
                     r = _request(
                         "POST",
                         f"{RAG_BASE}/rag/upload",
